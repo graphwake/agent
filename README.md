@@ -469,7 +469,7 @@ spec to OpenAPI 3.0 when it arrives, so a generator that still writes 2.0 needs 
 
 With Swashbuckle: `dotnet tool install Swashbuckle.AspNetCore.Cli` then
 `dotnet swagger tofile --output openapi.json bin/Release/net9.0/MyApi.dll v1`. A Swashbuckle setup that writes Swagger
-2.0 (`SerializeAsV2 = true` in 6.x, `OpenApiVersion = OpenApiSpecVersion.OpenApi2_0` today) works as it is.
+2.0 (`SerializeAsV2 = true` in older versions, `OpenApiVersion = OpenApiSpecVersion.OpenApi2_0` today) works as it is.
 
 **Spring Boot.** `springdoc-openapi-maven-plugin` (or the Gradle plugin) starts the app during `integration-test`
 and writes `target/openapi.json`:
