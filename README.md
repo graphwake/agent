@@ -437,8 +437,8 @@ graphwake upload --spec openapi.json --live || true                             
 | `graphwake: this build is not the tip of main ...` | A newer build will send. |
 | warning `invalid or missing ingest key` | 401: check `GRAPHWAKE_KEY` (keys stop working when rotated). |
 | warning `this service takes its spec from a URL, not from CI` | The service is set up to poll a URL. |
-| warning `spec too large (limit 10 MB)` | The request body would be over 10 MB. |
-| warning `spec rejected: ...` | The spec is not valid OpenAPI (or AsyncAPI 2.6 / 3.x for an AsyncAPI service), or the service no longer exists. |
+| warning `spec too large (limit 10 MB)` | The request body would be over 10 MB, or a Swagger 2.0 spec is over 20 MB once converted to OpenAPI 3.0 (the server's 413; the same warning is printed). |
+| warning `spec rejected: ...` | The spec is not valid OpenAPI 3.x or Swagger 2.0 (or AsyncAPI 2.6 / 3.x for an AsyncAPI service), a Swagger 2.0 spec could not be converted or uses an external `$ref`, or the service no longer exists. |
 | warning `unexpected response 403, spec not sent` | For an AsyncAPI service: the workspace's plan does not include event contracts (Pro and Enterprise). |
 | warning `Graphwake unavailable, spec not sent` | Network error or 503 after 3 attempts. |
 | warning `spec sent (pull request #42); check failed: breaking changes affect 3 subscribed teams` | `--fail-on` is set and the check failed: exit code 1. |
@@ -455,7 +455,8 @@ Reading the spec from a URL retries refused connections and 5xx answers for up t
 
 ## Producing the spec
 
-The agent needs the spec as a file or a URL. Common recipes:
+The agent needs the spec as a file or a URL: OpenAPI 3.x or Swagger 2.0, YAML or JSON. Graphwake converts a Swagger 2.0
+spec to OpenAPI 3.0 when it arrives, so a generator that still writes 2.0 needs no extra step. Common recipes:
 
 **ASP.NET Core (build time).** Add `Microsoft.Extensions.ApiDescription.Server`; the build writes the document:
 
@@ -467,7 +468,8 @@ The agent needs the spec as a file or a URL. Common recipes:
 ```
 
 With Swashbuckle: `dotnet tool install Swashbuckle.AspNetCore.Cli` then
-`dotnet swagger tofile --output openapi.json bin/Release/net9.0/MyApi.dll v1`.
+`dotnet swagger tofile --output openapi.json bin/Release/net9.0/MyApi.dll v1`. A Swashbuckle setup that writes Swagger
+2.0 (`SerializeAsV2 = true` in 6.x, `OpenApiVersion = OpenApiSpecVersion.OpenApi2_0` today) works as it is.
 
 **Spring Boot.** `springdoc-openapi-maven-plugin` (or the Gradle plugin) starts the app during `integration-test`
 and writes `target/openapi.json`:
@@ -480,6 +482,8 @@ and writes `target/openapi.json`:
 </plugin>
 ```
 
+Springfox serves Swagger 2.0 at `/v2/api-docs`: start the app in the job and give that URL (see "Any stack" below).
+
 **FastAPI.**
 
 ```sh
@@ -490,7 +494,7 @@ python -c "import json; from app.main import app; print(json.dumps(app.openapi()
 with `fs.writeFileSync('openapi.json', JSON.stringify(document))`, then exit without `app.listen()`.
 
 **Go.** [`swag`](https://github.com/swaggo/swag): `swag init -o docs` writes `docs/swagger.json` (Swagger 2.0,
-accepted).
+accepted: Graphwake converts it to OpenAPI 3.0 when it arrives).
 
 **Any stack: start the app and read the URL.**
 
