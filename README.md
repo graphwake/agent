@@ -438,8 +438,8 @@ graphwake upload --spec openapi.json --live || true                             
 | warning `invalid or missing ingest key` | 401: check `GRAPHWAKE_KEY` (keys stop working when rotated). |
 | warning `this service takes its spec from a URL, not from CI` | The service is set up to poll a URL. |
 | warning `the Graphwake account is closed, spec not sent` | HTTP 402 (the account is closed). |
-| warning `the workspace is over the Free plan's endpoint limit, spec not sent` | HTTP 402 `over_free_limit`: the workspace is on the Free plan above its endpoint limit. Archive services or upgrade in the dashboard. |
-| warning `this service is archived in Graphwake, spec not sent` | HTTP 409 `service_archived`: restore the service in the dashboard to send specs again. |
+| warning `the workspace is over the Free plan's endpoint limit, spec not sent` | HTTP 402 `over_free_limit`: the workspace is on the Free plan above its endpoint limit. Archive services or choose a plan in the dashboard. |
+| warning `this service is archived in Graphwake, spec not sent` | HTTP 409 `service_archived`: unarchive it in the dashboard to send specs again. |
 | warning `spec too large (limit 10 MB)` | The request body would be over 10 MB, or a Swagger 2.0 spec is over 20 MB once converted to OpenAPI 3.0 (the server's 413; the same warning is printed). |
 | warning `spec rejected: ...` | The spec is not valid OpenAPI 3.x or Swagger 2.0 (or AsyncAPI 2.6 / 3.x for an AsyncAPI service), a Swagger 2.0 spec could not be converted or uses an external `$ref`, or the service no longer exists. |
 | warning `unexpected response 403, spec not sent` | For an AsyncAPI service: the workspace's plan does not include event contracts (Pro and Enterprise). |
