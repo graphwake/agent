@@ -218,8 +218,12 @@ func Interpret(status int, body []byte) Result {
 		}
 	case status == http.StatusUnauthorized:
 		r.Warning = "invalid or missing ingest key, spec not sent"
+	case status == http.StatusPaymentRequired && eb.Code == "over_free_limit":
+		r.Warning = "the workspace is over the Free plan's endpoint limit, spec not sent"
 	case status == http.StatusPaymentRequired:
 		r.Warning = "the Graphwake account is closed, spec not sent"
+	case status == http.StatusConflict && eb.Code == "service_archived":
+		r.Warning = "this service is archived in Graphwake, spec not sent"
 	case status == http.StatusConflict && eb.Code == "url_source":
 		r.Warning = "this service takes its spec from a URL, not from CI; spec not sent"
 	case status == http.StatusRequestEntityTooLarge:

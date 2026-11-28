@@ -614,6 +614,8 @@ func TestEveryResponseIsOneSafeLine(t *testing.T) {
 		{200, `{"outcome":"Changed","changes":[{"method":"DELETE","path":"/orders"}]}`, "graphwake: spec sent (live)"},
 		{401, ``, "WARNING graphwake: invalid or missing ingest key, spec not sent"},
 		{402, `{"code":"account_closed","error":"closed"}`, "WARNING graphwake: the Graphwake account is closed, spec not sent"},
+		{402, `{"code":"over_free_limit","error":"x"}`, "WARNING graphwake: the workspace is over the Free plan's endpoint limit, spec not sent"},
+		{409, `{"code":"service_archived","error":"x"}`, "WARNING graphwake: this service is archived in Graphwake, spec not sent"},
 		{409, `{"code":"url_source","error":"x"}`, "WARNING graphwake: this service takes its spec from a URL, not from CI; spec not sent"},
 		{413, ``, "WARNING graphwake: spec too large (limit 10 MB), not sent"},
 		{422, `{"error":"bad spec ` + testKey + `\nsecond line"}`, "WARNING graphwake: spec rejected: bad spec *** second line"},
