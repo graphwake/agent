@@ -24,6 +24,8 @@ type Config struct {
 	FailOn string
 	// NoComment turns the pull request comment off.
 	NoComment bool
+	// SARIF is the file the spec findings are written to on an open pull request build ("" = none).
+	SARIF string
 }
 
 // lookup reads GRAPHWAKE_<suffix>, falling back to the deprecated DOCSYNC_<suffix>.
@@ -52,7 +54,7 @@ func falsy(s string) bool {
 
 const uploadUsage = `usage: graphwake upload --spec <file|http(s)-url> [--pr <id>] [--pr-url <url>] [--author <name>]
                         [--state open|closed|merged] [--live] [--live-branch <branches>] [--url <api-url>]
-                        [--fail-on breaking|affected] [--no-comment]
+                        [--fail-on breaking|affected] [--no-comment] [--sarif <file>]
 The ingest key is read from GRAPHWAKE_KEY (--key is accepted but not recommended).
 Every flag has a GRAPHWAKE_* environment variable (GRAPHWAKE_SPEC, GRAPHWAKE_PR, GRAPHWAKE_LIVE_BRANCH, ...).`
 
@@ -74,6 +76,7 @@ func parseUpload(args []string, getenv func(string) string) (Config, error) {
 	fs.StringVar(&c.LiveBranch, "live-branch", "", "")
 	fs.StringVar(&c.FailOn, "fail-on", "", "")
 	fs.BoolVar(&c.NoComment, "no-comment", false, "")
+	fs.StringVar(&c.SARIF, "sarif", "", "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return c, errHelp
@@ -100,6 +103,7 @@ func parseUpload(args []string, getenv func(string) string) (Config, error) {
 	fill(&c.State, "STATE")
 	fill(&c.LiveBranch, "LIVE_BRANCH")
 	fill(&c.FailOn, "FAIL_ON")
+	fill(&c.SARIF, "SARIF")
 	if !set["live"] {
 		c.Live = truthy(lookup(getenv, "LIVE"))
 	}
@@ -113,6 +117,7 @@ func parseUpload(args []string, getenv func(string) string) (Config, error) {
 	c.PR = strings.TrimPrefix(strings.TrimSpace(c.PR), "#")
 	c.State = strings.ToLower(strings.TrimSpace(c.State))
 	c.FailOn = strings.ToLower(strings.TrimSpace(c.FailOn))
+	c.SARIF = strings.TrimSpace(c.SARIF)
 	switch c.State {
 	case "", "open", "closed", "merged":
 	default:

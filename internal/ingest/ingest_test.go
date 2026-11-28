@@ -315,3 +315,68 @@ func TestSendReadsPullRequestAfterLargeChanges(t *testing.T) {
 		t.Fatalf("Send = %+v PR %+v", res, res.PR)
 	}
 }
+
+func TestInterpretDecodesLint(t *testing.T) {
+	body := `{"pullRequest":{"changeSetId":"x","impactUrl":"u","comment":null,"gate":{"result":"off","message":null},` +
+		`"lint":{"checked":true,"compared":false,"score":87,"newFindings":[],` +
+		`"allFindings":[{"ruleId":"gw-security-no-auth","title":"Operation has no security","severity":"Error",` +
+		`"message":"GET /orders has no security requirement.","jsonPath":"$.paths['/orders'].get","line":12,` +
+		`"helpUri":"https://app.graphwake.com/services/1/quality"},` +
+		`{"ruleId":"gw-design-no-description","title":"No description","severity":"Info","message":"m","jsonPath":"$.info",` +
+		`"line":null,"helpUri":"h"}],"converted":false}}}`
+	got := Interpret(200, []byte(body))
+	if got.PR == nil || got.PR.Lint == nil {
+		t.Fatalf("PR = %+v", got.PR)
+	}
+	l := got.PR.Lint
+	if !l.Checked || l.Compared || l.Score == nil || *l.Score != 87 || l.NewFindings == nil || len(l.NewFindings) != 0 ||
+		len(l.AllFindings) != 2 || l.Converted {
+		t.Fatalf("lint = %+v", l)
+	}
+	f := l.AllFindings[0]
+	if f.RuleID != "gw-security-no-auth" || f.Title != "Operation has no security" || f.Severity != "Error" ||
+		f.Message != "GET /orders has no security requirement." || f.JSONPath != "$.paths['/orders'].get" ||
+		f.Line == nil || *f.Line != 12 || f.HelpURI != "https://app.graphwake.com/services/1/quality" {
+		t.Fatalf("finding = %+v", f)
+	}
+	if l.AllFindings[1].Line != nil {
+		t.Fatalf("null line decoded as %v", *l.AllFindings[1].Line)
+	}
+
+	// allFindings null (sarif not asked) and [] (checked, no findings) are told apart.
+	nullAll := `{"pullRequest":{"gate":{"result":"off"},"lint":{"checked":true,"compared":true,"score":100,"newFindings":[],"allFindings":null,"converted":false}}}`
+	if l := Interpret(200, []byte(nullAll)).PR.Lint; l == nil || l.AllFindings != nil {
+		t.Fatalf("allFindings null: %+v", l)
+	}
+	emptyAll := `{"pullRequest":{"gate":{"result":"off"},"lint":{"checked":true,"compared":true,"score":100,"newFindings":[],"allFindings":[],"converted":false}}}`
+	if l := Interpret(200, []byte(emptyAll)).PR.Lint; l == nil || l.AllFindings == nil || len(l.AllFindings) != 0 {
+		t.Fatalf("allFindings []: %+v", l)
+	}
+}
+
+// An old server sends no lint, an AsyncAPI service sends "lint": null: both are nil. A lint the agent cannot read is
+// nil too, and never costs the comment or the gate.
+func TestInterpretMissingOrBrokenLintKeepsTheOutcome(t *testing.T) {
+	for _, lint := range []string{``, `,"lint":null`, `,"lint":"oops"`, `,"lint":{"checked":"yes"}`, `,"lint":{"allFindings":[{"line":"x"}]}`} {
+		body := `{"pullRequest":{"changeSetId":"x","impactUrl":"u","comment":{"action":"upsert","key":"k","body":"b"},` +
+			`"gate":{"result":"failed","message":"m"}` + lint + `}}`
+		got := Interpret(200, []byte(body))
+		if got.PR == nil || got.PR.Gate.Result != "failed" || got.PR.Comment == nil || got.PR.Lint != nil {
+			t.Errorf("lint %q: PR = %+v", lint, got.PR)
+		}
+	}
+}
+
+func TestEncodeSendsSarifOnlyWhenAsked(t *testing.T) {
+	data, err := Encode(Body{Context: Context{Kind: "pullRequest"}, PullRequest: &PullRequestHints{Sarif: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"pullRequest":{"acceptLabel":false,"sarif":true}`) {
+		t.Fatalf("body = %s", data)
+	}
+	data, _ = Encode(Body{Context: Context{Kind: "pullRequest"}, PullRequest: &PullRequestHints{}})
+	if strings.Contains(string(data), "sarif") {
+		t.Fatalf("sarif sent unasked: %s", data)
+	}
+}

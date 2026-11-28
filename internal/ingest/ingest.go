@@ -41,6 +41,8 @@ type PullRequestHints struct {
 	// FailOn is "breaking" or "affected"; the server validates it.
 	FailOn      string `json:"failOn,omitempty"`
 	AcceptLabel bool   `json:"acceptLabel"`
+	// Sarif asks for every finding of the draft in the answer's lint.allFindings (only with --sarif).
+	Sarif bool `json:"sarif,omitempty"`
 }
 
 // Body is the ingest request. Spec is nil when a pull request is closed (no spec needed).
@@ -96,12 +98,59 @@ type Gate struct {
 	Message string `json:"message"`
 }
 
+// Finding is one spec finding of the answer's lint. Severity is "Error", "Warning" or "Info"; Line is nil when the
+// server has no line (always for a converted Swagger 2.0 spec).
+type Finding struct {
+	RuleID   string `json:"ruleId"`
+	Title    string `json:"title"`
+	Severity string `json:"severity"`
+	Message  string `json:"message"`
+	JSONPath string `json:"jsonPath"`
+	Line     *int   `json:"line"`
+	HelpURI  string `json:"helpUri"`
+}
+
+// Lint is the "lint" object of the pull request outcome. Checked: the draft was linted. AllFindings is nil when the
+// server did not fill it (sarif not asked, or not checked) and empty when the draft has no findings.
+type Lint struct {
+	Checked     bool      `json:"checked"`
+	Compared    bool      `json:"compared"`
+	Score       *int      `json:"score"`
+	NewFindings []Finding `json:"newFindings"`
+	AllFindings []Finding `json:"allFindings"`
+	// Converted: the draft is the OpenAPI 3.0 conversion of a Swagger 2.0 upload (every Line is nil).
+	Converted bool `json:"converted"`
+}
+
 // PROutcome is the "pullRequest" object of a successful ingest answer. Comment is nil when no comment format was sent.
+// Lint is nil when the server sent none (an older server, an AsyncAPI service) or it could not be read.
 type PROutcome struct {
 	ChangeSetID string   `json:"changeSetId"`
 	ImpactURL   string   `json:"impactUrl"`
 	Comment     *Comment `json:"comment"`
 	Gate        Gate     `json:"gate"`
+	Lint        *Lint    `json:"-"`
+}
+
+// UnmarshalJSON reads the lint on its own, so a lint the agent cannot read never costs the comment or the gate.
+func (o *PROutcome) UnmarshalJSON(data []byte) error {
+	type plain PROutcome
+	var aux struct {
+		*plain
+		Lint json.RawMessage `json:"lint"`
+	}
+	aux.plain = (*plain)(o)
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	o.Lint = nil
+	if len(aux.Lint) > 0 && string(aux.Lint) != "null" {
+		var l Lint
+		if json.Unmarshal(aux.Lint, &l) == nil {
+			o.Lint = &l
+		}
+	}
+	return nil
 }
 
 // Result is the outcome of a send: OK, or the warning to print.

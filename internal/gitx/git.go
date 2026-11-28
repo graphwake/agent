@@ -54,3 +54,8 @@ func RemoteBranchTip(ctx context.Context, r Runner, branch string) (string, erro
 	sha, _, _ := strings.Cut(out, "\t")
 	return strings.TrimSpace(sha), nil
 }
+
+// TopLevel returns the root folder of the repository that is checked out.
+func TopLevel(ctx context.Context, r Runner) (string, error) {
+	return r.Git(ctx, "rev-parse", "--show-toplevel")
+}

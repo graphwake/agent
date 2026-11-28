@@ -4,15 +4,19 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/graphwake/agent/internal/azuredevops"
 	"github.com/graphwake/agent/internal/ci"
 	"github.com/graphwake/agent/internal/github"
+	"github.com/graphwake/agent/internal/gitx"
 	"github.com/graphwake/agent/internal/ingest"
 	"github.com/graphwake/agent/internal/report"
+	"github.com/graphwake/agent/internal/spec"
 )
 
 const (
@@ -27,6 +31,12 @@ const (
 	failOnUnsupported = "--fail-on is not supported on this CI yet; not failing"
 	noAPIAccess       = ": cannot comment on the pull request or read its labels"
 	noCheckResult     = "the server did not return a check result; not failing"
+
+	// The SARIF warnings: each joins the one output line and never changes the exit code.
+	sarifNoFindings  = "the server did not return spec findings; no SARIF file written"
+	sarifNotChecked  = "spec findings were not checked for this upload; no SARIF file written"
+	sarifSpecIsURL   = "--sarif needs a spec file, not a URL; no SARIF file written"
+	sarifWriteFailed = "could not write the SARIF file "
 )
 
 // prStep is the pull request part of an upload on an open pull request build: the hints sent with the spec, then
@@ -46,6 +56,9 @@ type prStep struct {
 	gh      github.API
 	ado     azuredevops.API
 	budget  platformBudget
+	// sarif is the SARIF file to write ("" = none); specPath is the spec file it points at.
+	sarif, specPath string
+	git             gitx.Runner
 
 	warnings []string
 }
@@ -56,7 +69,13 @@ func newPRStep(cfg Config, info ci.Info, p plan, gh github.API, d Deps) *prStep 
 	if p.ctx.Kind != "pullRequest" || p.ctx.State != "open" {
 		return nil
 	}
-	s := &prStep{pr: p.ctx.PRID, info: info, gh: gh, budget: platformBudget{left: d.PlatformDeadline}}
+	s := &prStep{pr: p.ctx.PRID, info: info, gh: gh, budget: platformBudget{left: d.PlatformDeadline},
+		sarif: cfg.SARIF, specPath: cfg.Spec, git: d.Git}
+	if s.sarif != "" && spec.IsURL(cfg.Spec) {
+		// A spec read from a URL has no file in the repository for the findings to point at.
+		s.sarif = ""
+		s.warn(sarifSpecIsURL)
+	}
 	if s.budget.left <= 0 {
 		s.budget.left = defaultPlatformDeadline
 	}
@@ -89,12 +108,18 @@ func newPRStep(cfg Config, info ci.Info, p plan, gh github.API, d Deps) *prStep 
 func (s *prStep) warn(w string) { s.warnings = append(s.warnings, w) }
 
 // hints reads what the server needs (visibility for the comment, labels for the check) and returns the
-// "pullRequest" object of the ingest request; nil on an unsupported platform.
+// "pullRequest" object of the ingest request. On an unsupported platform it is nil, or only the SARIF request.
 func (s *prStep) hints(ctx context.Context) *ingest.PullRequestHints {
-	if s == nil || s.platform == "" {
+	if s == nil {
 		return nil
 	}
-	h := &ingest.PullRequestHints{FailOn: s.failOn}
+	if s.platform == "" {
+		if s.sarif != "" {
+			return &ingest.PullRequestHints{Sarif: true}
+		}
+		return nil
+	}
+	h := &ingest.PullRequestHints{FailOn: s.failOn, Sarif: s.sarif != ""}
 	ctx, done := s.budget.start(ctx)
 	defer done()
 	if s.comment {
@@ -142,8 +167,9 @@ func (s *prStep) labels(ctx context.Context) ([]string, error) {
 	return s.ado.Labels(ctx, s.pr)
 }
 
-// finish writes the comment from a successful answer, prints the one output line (the success text, the
-// check's message, then the warnings) and returns the exit code: 1 only for a failed check.
+// finish writes the comment and the SARIF file from a successful answer, prints the one output line (the success
+// text, the check's message, the SARIF result, then the warnings) and returns the exit code: 1 only for a failed
+// check. The spec findings never change the exit code.
 func (s *prStep) finish(ctx context.Context, r *report.Reporter, success string, out *ingest.PROutcome) int {
 	if s == nil {
 		r.Info("%s", success)
@@ -167,6 +193,15 @@ func (s *prStep) finish(ctx context.Context, r *report.Reporter, success string,
 			parts = append(parts, m)
 		}
 	}
+	if s.sarif != "" {
+		var lint *ingest.Lint
+		if out != nil {
+			lint = out.Lint
+		}
+		if done := s.writeSARIF(ctx, lint); done != "" {
+			parts = append(parts, done)
+		}
+	}
 	line := strings.Join(append(parts, s.warnings...), "; ")
 	if failed || invalid || len(s.warnings) > 0 {
 		r.Warn("%s", line)
@@ -177,6 +212,61 @@ func (s *prStep) finish(ctx context.Context, r *report.Reporter, success string,
 		return 1
 	}
 	return 0
+}
+
+// writeSARIF writes the findings of the answer's lint to the SARIF file. It returns the text for the line when the
+// file was written; every other outcome is a warning.
+func (s *prStep) writeSARIF(ctx context.Context, lint *ingest.Lint) string {
+	switch {
+	case lint == nil:
+		s.warn(sarifNoFindings) // an older server, an AsyncAPI service, or a lint that could not be read
+		return ""
+	case !lint.Checked:
+		s.warn(sarifNotChecked)
+		return ""
+	case lint.AllFindings == nil:
+		s.warn(sarifNoFindings)
+		return ""
+	}
+	if err := report.WriteSARIF(s.sarif, s.specLocation(ctx), *lint); err != nil {
+		s.warn(sarifWriteFailed + s.sarif)
+		return ""
+	}
+	n := len(lint.AllFindings)
+	if n == 1 {
+		return "SARIF file written (1 finding)"
+	}
+	return "SARIF file written (" + strconv.Itoa(n) + " findings)"
+}
+
+// specLocation is the spec file relative to the repository root when git can tell where the root is and the file
+// is inside it; otherwise the --spec value, cleaned, with forward slashes.
+func (s *prStep) specLocation(ctx context.Context) string {
+	given := filepath.ToSlash(filepath.Clean(s.specPath))
+	if s.git == nil {
+		return given
+	}
+	top, err := gitx.TopLevel(ctx, s.git)
+	if err != nil || strings.TrimSpace(top) == "" {
+		return given
+	}
+	abs, err := filepath.Abs(s.specPath)
+	if err != nil {
+		return given
+	}
+	rel, err := filepath.Rel(realPath(filepath.FromSlash(top)), realPath(abs))
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return given
+	}
+	return filepath.ToSlash(rel)
+}
+
+// realPath resolves symbolic links (macOS's /var is /private/var), or returns the path as it is.
+func realPath(p string) string {
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return filepath.Clean(p)
 }
 
 // failure prints a failed send with the step's warnings on the same line.

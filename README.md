@@ -70,6 +70,7 @@ Every setting can be given as a flag or as an environment variable. A flag wins 
 | `--state` | `GRAPHWAKE_STATE` | `open` (default), `closed` or `merged`. |
 | `--fail-on` | `GRAPHWAKE_FAIL_ON` | Fail an open pull request build on breaking changes: `breaking` (any breaking change) or `affected` (only when a breaking change affects a subscribed team; recommended). Default: never fail. GitHub and Azure Repos only. See [the check](#pull-request-comments-and-the-optional-check). |
 | `--no-comment` | `GRAPHWAKE_COMMENT=false` | Do not comment on the pull request. |
+| `--sarif` | `GRAPHWAKE_SARIF` | Write the spec findings to this SARIF file on an open pull request build. Default: no file. Agent 0.4.0 or later. See [Spec findings as SARIF](#spec-findings-as-sarif---sarif). |
 
 `graphwake version` prints the version.
 
@@ -194,6 +195,8 @@ These never fail the build, with or without `--fail-on`; each is a warning:
   still applies.
 - The labels cannot be read. The check still applies, without the label.
 - The calls to the GitHub or Azure DevOps API take longer than 10 seconds in total. The check still applies.
+- Spec findings, whatever their severity, and anything about the SARIF file (see
+  [Spec findings as SARIF](#spec-findings-as-sarif---sarif)).
 
 **Without the CI token.** The agent comments and reads labels with `GITHUB_TOKEN` on GitHub and `SYSTEM_ACCESSTOKEN`
 on Azure DevOps. If the token is missing, the agent writes no comment and warns `no GITHUB_TOKEN: cannot comment on
@@ -219,6 +222,67 @@ The step has to pass the agent's exit code through. The GitHub Action and the Az
 when the agent exits 1 and stay green on everything else. In your own script steps, remove `|| true` or `|| echo ...`
 after the agent and `continueOnError: true`, and keep the download guarded so that a failed download still does not
 fail the build. The [Azure DevOps](#azure-devops) section has a script step written this way.
+
+## Spec findings as SARIF (`--sarif`)
+
+Graphwake checks every pull request's OpenAPI spec against a fixed set of security and design rules, and the pull request
+comment (GitHub and Azure Repos) lists the findings the pull request adds. With `--sarif <file>` (or `GRAPHWAKE_SARIF`) the
+agent also writes the spec's findings to a [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/) file, which
+GitHub code scanning and other SARIF viewers read. Needs agent 0.4.0 or later.
+
+- **When.** Only on an open pull request build, on every CI (GitLab, Jenkins and Bitbucket too, and with `--pr`). On
+  default-branch builds, merges and closed pull requests the setting is ignored without a word.
+- **What.** Every finding of the pull request's spec (up to 500, the most severe first), not only the new ones: code
+  scanning works out what is new itself. Rules turned off in Graphwake are left out. A spec with no findings still
+  gets a file, with no results, so code scanning closes the alerts it had.
+- **Format.** The tool is `Graphwake`; each rule has its Graphwake rule id, its title and a link to the service's Spec
+  quality page in Graphwake. Severity `Error` is the level `error`, `Warning` is `warning`, `Info` is `note`. Each
+  result's message is `<title>: <what was found> (<JSON path>)`.
+- **Location.** Every result points at the spec file, relative to the repository root (found with
+  `git rev-parse --show-toplevel`; without git, the `--spec` value as given, so run the agent from the repository root
+  or pass a path relative to it), with the line when Graphwake knows it. A Swagger 2.0 spec is converted to OpenAPI
+  3.0 on arrival, so its results carry the file only, and the JSON path in the message is in the converted document.
+- **Never fails the build.** Findings do not change the exit code, with or without `--fail-on` (`--fail-on` is about
+  breaking changes only). When no file can be written, the result line says why and the exit code stays the same:
+
+| Added to the line | Meaning |
+|---|---|
+| `SARIF file written (12 findings)` | The file is written. |
+| warning `the server did not return spec findings; no SARIF file written` | The Graphwake server does not return findings yet, or the service is an AsyncAPI service (findings are OpenAPI only). |
+| warning `spec findings were not checked for this upload; no SARIF file written` | Graphwake could not check this spec (for example, the check took too long). The next build checks it again. |
+| warning `--sarif needs a spec file, not a URL; no SARIF file written` | `--spec` is an `http(s)` URL, so there is no file in the repository to point at. |
+| warning `could not write the SARIF file <file>` | The path cannot be written (a missing permission, a folder in the way). |
+
+**GitHub code scanning.** Upload the file with GitHub's `upload-sarif` action. The job needs
+`security-events: write`; private repositories need GitHub Code Security for code scanning. The `if` skips the upload
+when no file was written (default-branch builds, closed pull requests, a warning above) and still uploads after a
+failed `fail-on` check:
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write
+  security-events: write
+
+jobs:
+  api-spec:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # ... build and produce openapi.json
+      - uses: graphwake/agent/github-action@v0.3.0
+        env:
+          GRAPHWAKE_SARIF: graphwake.sarif
+        with:
+          spec: openapi.json
+          key: ${{ secrets.GRAPHWAKE_KEY }}
+          version: "0.4.0" # --sarif needs agent 0.4.0 or later
+      - uses: github/codeql-action/upload-sarif@v3
+        if: ${{ !cancelled() && hashFiles('graphwake.sarif') != '' }}
+        with:
+          sarif_file: graphwake.sarif
+          category: graphwake
+```
 
 ## Platforms
 
@@ -448,6 +512,7 @@ graphwake upload --spec openapi.json --live || true                             
 | `graphwake: spec sent (pull request #42); breaking changes accepted with the label graphwake-accept-breaking` | The label lets the build pass. |
 | warning `...; could not comment on the pull request (HTTP 403)` | The comment was not written (permission, fork). Added to the line; the check still applies. |
 | warning `...; no GITHUB_TOKEN: cannot comment on the pull request or read its labels` | The token is not passed to the agent: no comment, and the label cannot be read (`--fail-on` still applies). |
+| `...; SARIF file written (12 findings)` or a SARIF warning | `--sarif` is set; see [Spec findings as SARIF](#spec-findings-as-sarif---sarif). |
 | warning `...; --fail-on is not supported on this CI yet; not failing` | No comment and no check on this CI (see [Where it works](#where-it-works)). |
 
 Warnings use `::warning::` on GitHub, `##vso[task.logissue type=warning]` on Azure DevOps and a `WARNING` prefix
