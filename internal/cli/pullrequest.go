@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -240,25 +241,34 @@ func (s *prStep) writeSARIF(ctx context.Context, lint *ingest.Lint) string {
 }
 
 // specLocation is the spec file relative to the repository root when git can tell where the root is and the file
-// is inside it; otherwise the --spec value, cleaned, with forward slashes.
+// is inside it, else relative to the working folder when the file is inside that (the agent runs from the
+// repository root in CI); otherwise the --spec value, cleaned, with forward slashes.
 func (s *prStep) specLocation(ctx context.Context) string {
-	given := filepath.ToSlash(filepath.Clean(s.specPath))
-	if s.git == nil {
-		return given
-	}
-	top, err := gitx.TopLevel(ctx, s.git)
-	if err != nil || strings.TrimSpace(top) == "" {
-		return given
-	}
 	abs, err := filepath.Abs(s.specPath)
-	if err != nil {
-		return given
+	if err == nil {
+		if s.git != nil {
+			if top, err := gitx.TopLevel(ctx, s.git); err == nil && strings.TrimSpace(top) != "" {
+				if rel, ok := inside(filepath.FromSlash(strings.TrimSpace(top)), abs); ok {
+					return rel
+				}
+			}
+		}
+		if wd, err := os.Getwd(); err == nil {
+			if rel, ok := inside(wd, abs); ok {
+				return rel
+			}
+		}
 	}
-	rel, err := filepath.Rel(realPath(filepath.FromSlash(top)), realPath(abs))
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return given
+	return filepath.ToSlash(filepath.Clean(s.specPath))
+}
+
+// inside returns file relative to root, with forward slashes, when it is inside root.
+func inside(root, file string) (string, bool) {
+	rel, err := filepath.Rel(realPath(root), realPath(file))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
 	}
-	return filepath.ToSlash(rel)
+	return filepath.ToSlash(rel), true
 }
 
 // realPath resolves symbolic links (macOS's /var is /private/var), or returns the path as it is.

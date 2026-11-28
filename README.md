@@ -239,8 +239,8 @@ GitHub code scanning and other SARIF viewers read. Needs agent 0.4.0 or later.
   quality page in Graphwake. Severity `Error` is the level `error`, `Warning` is `warning`, `Info` is `note`. Each
   result's message is `<title>: <what was found> (<JSON path>)`.
 - **Location.** Every result points at the spec file, relative to the repository root (found with
-  `git rev-parse --show-toplevel`; without git, the `--spec` value as given, so run the agent from the repository root
-  or pass a path relative to it), with the line when Graphwake knows it. A Swagger 2.0 spec is converted to OpenAPI
+  `git rev-parse --show-toplevel`; without git, relative to the folder the agent runs in, so run it from the
+  repository root), with the line when Graphwake knows it. A Swagger 2.0 spec is converted to OpenAPI
   3.0 on arrival, so its results carry the file only, and the JSON path in the message is in the converted document.
 - **Never fails the build.** Findings do not change the exit code, with or without `--fail-on` (`--fail-on` is about
   breaking changes only). When no file can be written, the result line says why and the exit code stays the same:
@@ -254,7 +254,7 @@ GitHub code scanning and other SARIF viewers read. Needs agent 0.4.0 or later.
 | warning `could not write the SARIF file <file>` | The path cannot be written (a missing permission, a folder in the way). |
 
 **GitHub code scanning.** Upload the file with GitHub's `upload-sarif` action. The job needs
-`security-events: write`; private repositories need GitHub Code Security for code scanning. The `if` skips the upload
+`security-events: write`; private and internal repositories need GitHub Code Security enabled for code scanning. The `if` skips the upload
 when no file was written (default-branch builds, closed pull requests, a warning above) and still uploads after a
 failed `fail-on` check:
 
@@ -263,6 +263,7 @@ permissions:
   contents: read
   pull-requests: write
   security-events: write
+  actions: read # private repositories only, for upload-sarif
 
 jobs:
   api-spec:
@@ -277,7 +278,7 @@ jobs:
           spec: openapi.json
           key: ${{ secrets.GRAPHWAKE_KEY }}
           version: "0.4.0" # --sarif needs agent 0.4.0 or later
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@v4
         if: ${{ !cancelled() && hashFiles('graphwake.sarif') != '' }}
         with:
           sarif_file: graphwake.sarif

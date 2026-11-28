@@ -10,7 +10,7 @@ The agent still **never fails your pipeline unless you turn on `--fail-on`**, an
 
 - **`--sarif <file>`** (`GRAPHWAKE_SARIF`) on an open pull request build, on every CI (GitHub, Azure DevOps, GitLab, Jenkins, Bitbucket, or any CI with `--pr`). The agent asks Graphwake for the findings with the upload and writes the file from the answer. On default-branch builds, merges and closed pull requests the setting is ignored without a word.
 - **Every finding of the pull request's spec**, up to 500 with the most severe first, not only the ones the pull request adds: code scanning works out what is new itself. Rules turned off in Graphwake are left out. A spec with no findings still gets a file with no results, so code scanning closes the alerts it had.
-- **The file:** the tool is `Graphwake`; each rule has its Graphwake rule id, its title and a link to the service's Spec quality page. `Error` is the level `error`, `Warning` is `warning`, `Info` is `note`. Each result's message is `<title>: <what was found> (<JSON path>)` and points at the spec file relative to the repository root (from `git rev-parse --show-toplevel`; without git, the `--spec` value as given), with the line when Graphwake knows it. A Swagger 2.0 spec is converted to OpenAPI 3.0 on arrival, so its results point at the file only and the JSON path is in the converted document.
+- **The file:** the tool is `Graphwake`; each rule has its Graphwake rule id, its title and a link to the service's Spec quality page. `Error` is the level `error`, `Warning` is `warning`, `Info` is `note`. Each result's message is `<title>: <what was found> (<JSON path>)` and points at the spec file relative to the repository root (from `git rev-parse --show-toplevel`; without git, relative to the folder the agent runs in), with the line when Graphwake knows it. A Swagger 2.0 spec is converted to OpenAPI 3.0 on arrival, so its results point at the file only and the JSON path is in the converted document.
 - **One line, as always.** The result line gets `SARIF file written (N findings)`, or a warning when no file is written: the Graphwake server returns no findings (an older server, or an AsyncAPI service), the findings were not checked for this upload, `--spec` is a URL (there is no file in the repository to point at), or the file cannot be written.
 
 ### Install
@@ -22,6 +22,7 @@ permissions:
   contents: read
   pull-requests: write
   security-events: write
+  actions: read # private repositories only, for upload-sarif
 
 jobs:
   api-spec:
@@ -35,14 +36,14 @@ jobs:
         with:
           spec: openapi.json
           key: ${{ secrets.GRAPHWAKE_KEY }}
-      - uses: github/codeql-action/upload-sarif@v3
+      - uses: github/codeql-action/upload-sarif@v4
         if: ${{ !cancelled() && hashFiles('graphwake.sarif') != '' }}
         with:
           sarif_file: graphwake.sarif
           category: graphwake
 ```
 
-The `if` skips the upload when no file was written (default-branch builds, closed pull requests, a warning) and still uploads after a failed `fail-on` check. Private repositories need GitHub Code Security for code scanning.
+The `if` skips the upload when no file was written (default-branch builds, closed pull requests, a warning) and still uploads after a failed `fail-on` check. Private and internal repositories need GitHub Code Security enabled for code scanning.
 
 **Binary**
 

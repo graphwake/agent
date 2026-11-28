@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -334,5 +335,42 @@ func TestSarifWithSpecURLWritesNothing(t *testing.T) {
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Fatalf("SARIF file written: %v", err)
+	}
+}
+
+func sarifURIOf(t *testing.T, out string) string {
+	t.Helper()
+	loc := sarifResults(t, readSarif(t, out))[0].(map[string]any)["locations"].([]any)[0].(map[string]any)["physicalLocation"].(map[string]any)
+	return loc["artifactLocation"].(map[string]any)["uri"].(string)
+}
+
+// Without git, an absolute --spec inside the working folder (the repository root in CI) is made relative to it.
+func TestSarifAbsoluteSpecWithoutGitIsRelativeToTheWorkingFolder(t *testing.T) {
+	b := newBackend(t)
+	b.body = withLint(t, prOutcome("", "", "off", ""), twoFindings)
+	repo, specPath := repoSpec(t)
+	wd, _ := os.Getwd()
+	if err := os.Chdir(repo); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chdir(wd) })
+	out := filepath.Join(t.TempDir(), "graphwake.sarif")
+	b.run(t, run{env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)})
+	if uri := sarifURIOf(t, out); uri != "api/openapi.json" {
+		t.Fatalf("uri = %q", uri)
+	}
+}
+
+// git answers, but the spec is outside the repository and the working folder: the --spec value as given.
+func TestSarifSpecOutsideTheRepositoryKeepsTheSpecArgument(t *testing.T) {
+	b := newBackend(t)
+	b.body = withLint(t, prOutcome("", "", "off", ""), twoFindings)
+	_, specPath := repoSpec(t)
+	other := t.TempDir()
+	out := filepath.Join(t.TempDir(), "graphwake.sarif")
+	b.run(t, run{env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out),
+		git: fakeGit{"rev-parse --show-toplevel": other}})
+	if uri, want := sarifURIOf(t, out), (&url.URL{Path: filepath.ToSlash(specPath)}).EscapedPath(); uri != want {
+		t.Fatalf("uri = %q, want %q", uri, want)
 	}
 }
