@@ -28,16 +28,16 @@ Try the check in your browser first: https://graphwake.com/tools/openapi-diff
 
 | Where | How |
 |---|---|
-| GitHub Actions | `uses: graphwake/agent/github-action@v0.3.0` ([snippet](#github-actions)) |
+| GitHub Actions | `uses: graphwake/agent/github-action@v0.4.0` ([snippet](#github-actions)) |
 | GitLab CI | include `gitlab/graphwake.gitlab-ci.yml` ([snippet](#gitlab-ci)) |
 | Azure DevOps | the `GraphwakeUpload` task ([snippet](#azure-devops)) |
-| Jenkins, Bitbucket, anything else | the Docker image `ghcr.io/graphwake/agent:0.3.0` or the binary |
+| Jenkins, Bitbucket, anything else | the Docker image `ghcr.io/graphwake/agent:0.4.0` or the binary |
 
 Binaries for Linux, macOS and Windows (amd64 and arm64) are on the
 [releases page](https://github.com/graphwake/agent/releases), with a `checksums.txt`:
 
 ```sh
-VERSION=0.3.0
+VERSION=0.4.0
 BASE=https://github.com/graphwake/agent/releases/download/v$VERSION
 ARCHIVE=graphwake_${VERSION}_linux_amd64.tar.gz
 curl -fsSLO "$BASE/$ARCHIVE" && curl -fsSLO "$BASE/checksums.txt" &&
@@ -276,13 +276,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # ... build and produce openapi.json
-      - uses: graphwake/agent/github-action@v0.3.0
+      - uses: graphwake/agent/github-action@v0.4.0
         env:
           GRAPHWAKE_SARIF: graphwake.sarif
         with:
           spec: openapi.json
           key: ${{ secrets.GRAPHWAKE_KEY }}
-          version: "0.4.0" # --sarif needs agent 0.4.0 or later
       - uses: github/codeql-action/upload-sarif@v4
         if: ${{ !cancelled() && hashFiles('graphwake.sarif') != '' }}
         with:
@@ -311,7 +310,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # ... build and produce openapi.json (see "Producing the spec")
-      - uses: graphwake/agent/github-action@v0.3.0
+      - uses: graphwake/agent/github-action@v0.4.0
         with:
           spec: openapi.json
           key: ${{ secrets.GRAPHWAKE_KEY }}
@@ -339,7 +338,7 @@ are sent too), so the comment fails with a warning.
 
 ```yaml
 include:
-  - remote: https://raw.githubusercontent.com/graphwake/agent/v0.3.0/gitlab/graphwake.gitlab-ci.yml
+  - remote: https://raw.githubusercontent.com/graphwake/agent/v0.4.0/gitlab/graphwake.gitlab-ci.yml
 
 graphwake:
   extends: .graphwake-upload
@@ -394,7 +393,7 @@ Without the extension, run the binary from a script step:
 
 ```yaml
   - bash: |
-      VERSION=0.3.0
+      VERSION=0.4.0
       BASE=https://github.com/graphwake/agent/releases/download/v$VERSION
       ARCHIVE=graphwake_${VERSION}_linux_amd64.tar.gz
       curl -fsSLO "$BASE/$ARCHIVE" && curl -fsSLO "$BASE/checksums.txt" &&
@@ -417,7 +416,7 @@ still keeps the step green:
 
 ```yaml
   - bash: |
-      VERSION=0.3.0
+      VERSION=0.4.0
       BASE=https://github.com/graphwake/agent/releases/download/v$VERSION
       ARCHIVE=graphwake_${VERSION}_linux_amd64.tar.gz
       if curl -fsSLO "$BASE/$ARCHIVE" && curl -fsSLO "$BASE/checksums.txt" &&
@@ -448,7 +447,7 @@ its behaviour.
 stage('API spec') {
   steps {
     withCredentials([string(credentialsId: 'graphwake-key', variable: 'GRAPHWAKE_KEY')]) {
-      sh 'docker run --rm -e GRAPHWAKE_KEY -e BRANCH_NAME -e CHANGE_ID -e CHANGE_URL -e CHANGE_AUTHOR -e GIT_COMMIT -e JENKINS_URL -v "$PWD:/w" -w /w ghcr.io/graphwake/agent:0.3.0 upload --spec openapi.json || true'
+      sh 'docker run --rm -e GRAPHWAKE_KEY -e BRANCH_NAME -e CHANGE_ID -e CHANGE_URL -e CHANGE_AUTHOR -e GIT_COMMIT -e JENKINS_URL -v "$PWD:/w" -w /w ghcr.io/graphwake/agent:0.4.0 upload --spec openapi.json || true'
     }
   }
 }
@@ -471,7 +470,7 @@ definitions:
         script:
           - ./build-openapi.sh   # produce openapi.json
           - >-
-            VERSION=0.3.0; BASE=https://github.com/graphwake/agent/releases/download/v$VERSION;
+            VERSION=0.4.0; BASE=https://github.com/graphwake/agent/releases/download/v$VERSION;
             ARCHIVE=graphwake_${VERSION}_linux_amd64.tar.gz;
             (curl -fsSLO "$BASE/$ARCHIVE" && curl -fsSLO "$BASE/checksums.txt" &&
             sha256sum --check --ignore-missing checksums.txt && tar -xzf "$ARCHIVE" graphwake &&
@@ -792,11 +791,11 @@ billing-worker,Service,orders,post,/v1/orders,,2026-11-18T09:12:44.1234567Z
 ,client,orders,GET,/v1/orders/77,5,2026-11-15
 ```
 
-`graphwake usage --source generic --input usage.csv --dry-run` (agent 0.3.0) prints:
+`graphwake usage --source generic --input usage.csv --dry-run` (agent 0.4.0) prints:
 
 ```text
 --- would send ---
-{"preset":"generic","agentVersion":"0.3.0","windowStart":"2026-11-15","windowEnd":"2026-11-18","countsIncluded":true,"unmatchedRequests":3,"withheldRequests":0,"anonymousRequests":5,"rows":[{"caller":"billing-worker","callerKind":"service","endpointId":"ep-create","service":"orders","method":"POST","path":"/orders","count":1,"lastSeen":"2026-11-18"},{"caller":"checkout-web","callerKind":"client","endpointId":"ep-get","service":"orders","method":"GET","path":"/orders/{}","count":42,"lastSeen":"2026-11-17"}]}
+{"preset":"generic","agentVersion":"0.4.0","windowStart":"2026-11-15","windowEnd":"2026-11-18","countsIncluded":true,"unmatchedRequests":3,"withheldRequests":0,"anonymousRequests":5,"rows":[{"caller":"billing-worker","callerKind":"service","endpointId":"ep-create","service":"orders","method":"POST","path":"/orders","count":1,"lastSeen":"2026-11-18"},{"caller":"checkout-web","callerKind":"client","endpointId":"ep-get","service":"orders","method":"GET","path":"/orders/{}","count":42,"lastSeen":"2026-11-17"}]}
 --- end ---
 Not sent to Graphwake:
   Requests that matched no endpoint, by host and path prefix:
@@ -896,7 +895,7 @@ jobs:
           GRAPHWAKE_USAGE_KEY: ${{ secrets.GRAPHWAKE_USAGE_KEY }}
         run: >-
           docker run --rm -e GRAPHWAKE_USAGE_KEY -v "$PWD:/w" -w /w
-          ghcr.io/graphwake/agent:0.3.0 usage --source generic --input usage.csv
+          ghcr.io/graphwake/agent:0.4.0 usage --source generic --input usage.csv
           || echo "graphwake: agent not run, usage not sent"
 ```
 
@@ -920,7 +919,7 @@ steps:
   # ... write the requests of the last days to usage.csv (see "graphwake usage query --source generic")
   - bash: |
       docker run --rm -e GRAPHWAKE_USAGE_KEY -v "$PWD:/w" -w /w \
-        ghcr.io/graphwake/agent:0.3.0 usage --source generic --input usage.csv ||
+        ghcr.io/graphwake/agent:0.4.0 usage --source generic --input usage.csv ||
         echo "graphwake: agent not run, usage not sent"
     displayName: Send usage to Graphwake
     env:

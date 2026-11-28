@@ -13,6 +13,13 @@ The agent still **never fails your pipeline unless you turn on `--fail-on`**, an
 - **The file:** the tool is `Graphwake`; each rule has its Graphwake rule id, its title and a link to the service's Spec quality page. `Error` is the level `error`, `Warning` is `warning`, `Info` is `note`. Each result's message is `<title>: <what was found> (<JSON path>)` and points at the spec file relative to the repository root (from `git rev-parse --show-toplevel`; without git, relative to the folder the agent runs in), with the line when Graphwake knows it. A Swagger 2.0 spec is converted to OpenAPI 3.0 on arrival, so its results point at the file only and the JSON path is in the converted document.
 - **One line, as always.** The result line gets `SARIF file written (N findings)`, or a warning when no file is written: the Graphwake server returns no findings (an older server, or an AsyncAPI service), the findings were not checked for this upload, `--spec` is a URL or a file outside the repository (there is no repository file to point at), or the file cannot be written. Whenever no file is written, a file an earlier build left at the path is removed.
 
+### Also in this release: Free plan and archived services
+
+Graphwake now has a Free plan and lets Admins archive services. Two new warnings, printed on the result line like the others (the pipeline still passes):
+
+- `the workspace is over the Free plan's endpoint limit, spec not sent`: HTTP 402 `over_free_limit`. The workspace is on the Free plan above its endpoint limit. Archive services or choose a plan in the dashboard.
+- `this service is archived in Graphwake, spec not sent`: HTTP 409 `service_archived`. Unarchive it in the dashboard to send specs again.
+
 ### Install
 
 **GitHub Actions, with code scanning**
