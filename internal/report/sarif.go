@@ -135,7 +135,8 @@ func WriteSARIF(path, specPath string, lint ingest.Lint) error {
 				DefaultConfiguration: sarifRuleConf{Level: level}})
 		}
 		loc := sarifPhysical{ArtifactLocation: sarifArtifact{URI: uri, URIBaseID: srcRoot}}
-		if f.Line != nil && *f.Line >= 1 {
+		// A converted Swagger 2.0 spec has no lines of its own: file only, whatever the finding says.
+		if !lint.Converted && f.Line != nil && *f.Line >= 1 {
 			loc.Region = &sarifRegion{StartLine: *f.Line}
 		}
 		results = append(results, sarifResult{RuleID: f.RuleID, RuleIndex: i, Level: level,
@@ -152,10 +153,33 @@ func WriteSARIF(path, specPath string, lint ingest.Lint) error {
 	if err := enc.Encode(doc); err != nil {
 		return err
 	}
-	if dir := filepath.Dir(path); dir != "" {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
+	return writeAtomic(path, buf.Bytes())
+}
+
+// writeAtomic writes data to a temporary file in path's folder and renames it to path, so a reader never sees half a
+// file and a failed write leaves no partial file behind.
+func writeAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
 	}
-	return os.WriteFile(path, buf.Bytes(), 0o644)
+	tmp, err := os.CreateTemp(dir, ".graphwake-*.sarif.tmp")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	_, err = tmp.Write(data)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(name, 0o644)
+	}
+	if err == nil {
+		err = os.Rename(name, path)
+	}
+	if err != nil {
+		os.Remove(name)
+	}
+	return err
 }

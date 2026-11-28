@@ -5,7 +5,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,10 +14,11 @@ import (
 // --- SARIF (--sarif / GRAPHWAKE_SARIF) ---
 
 const (
-	lintAbsent  = "<absent>"
-	noFindings  = "the server did not return spec findings; no SARIF file written"
-	notChecked  = "spec findings were not checked for this upload; no SARIF file written"
-	sarifForURL = "--sarif needs a spec file, not a URL; no SARIF file written"
+	lintAbsent   = "<absent>"
+	noFindings   = "the server did not return spec findings; no SARIF file written"
+	notChecked   = "spec findings were not checked for this upload; no SARIF file written"
+	sarifForURL  = "--sarif needs a spec file, not a URL; no SARIF file written"
+	sarifOutside = "the spec is outside the repository; no SARIF file written"
 )
 
 const twoFindings = `{"checked":true,"compared":true,"score":87,"newFindings":[],"allFindings":[` +
@@ -158,7 +158,7 @@ func TestOldServerWithoutLintWritesNothingAndWarns(t *testing.T) {
 			b.body = withLint(t, prOutcome("", "", "off", ""), lint)
 			_, specPath := repoSpec(t)
 			out := filepath.Join(t.TempDir(), "graphwake.sarif")
-			line, code := b.exec(t, run{env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)})
+			line, code := b.exec(t, run{git: inRepo(specPath), env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)})
 			if code != 0 || line != "::warning::graphwake: spec sent (pull request #42); "+noFindings {
 				t.Fatalf("exit %d out = %q", code, line)
 			}
@@ -171,13 +171,13 @@ func TestOldServerWithoutLintWritesNothingAndWarns(t *testing.T) {
 	b := newBackend(t)
 	_, specPath := repoSpec(t)
 	out := filepath.Join(t.TempDir(), "graphwake.sarif")
-	line := b.run(t, run{env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)})
+	line := b.run(t, run{git: inRepo(specPath), env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)})
 	if line != "::warning::graphwake: spec sent (pull request #42); "+noFindings {
 		t.Fatalf("out = %q", line)
 	}
 	// allFindings null although sarif was asked: no file either.
 	b.body = withLint(t, prOutcome("", "", "off", ""), `{"checked":true,"compared":true,"score":100,"newFindings":[],"allFindings":null,"converted":false}`)
-	if line := b.run(t, run{env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)}); line != "::warning::graphwake: spec sent (pull request #42); "+noFindings {
+	if line := b.run(t, run{git: inRepo(specPath), env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)}); line != "::warning::graphwake: spec sent (pull request #42); "+noFindings {
 		t.Fatalf("out = %q", line)
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
@@ -190,7 +190,7 @@ func TestLintNotCheckedWritesNothingAndWarns(t *testing.T) {
 	b.body = withLint(t, prOutcome("", "", "off", ""), `{"checked":false,"compared":false,"score":null,"newFindings":[],"allFindings":null,"converted":false}`)
 	_, specPath := repoSpec(t)
 	out := filepath.Join(t.TempDir(), "graphwake.sarif")
-	line := b.run(t, run{env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)})
+	line := b.run(t, run{git: inRepo(specPath), env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)})
 	if line != "::warning::graphwake: spec sent (pull request #42); "+notChecked {
 		t.Fatalf("out = %q", line)
 	}
@@ -204,7 +204,7 @@ func TestLintCheckedWithoutFindingsWritesEmptySarif(t *testing.T) {
 	b.body = withLint(t, prOutcome("", "", "off", ""), `{"checked":true,"compared":false,"score":100,"newFindings":[],"allFindings":[],"converted":false}`)
 	_, specPath := repoSpec(t)
 	out := filepath.Join(t.TempDir(), "graphwake.sarif")
-	line := b.run(t, run{env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)})
+	line := b.run(t, run{git: inRepo(specPath), env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)})
 	if line != "graphwake: spec sent (pull request #42); SARIF file written (0 findings)" {
 		t.Fatalf("out = %q", line)
 	}
@@ -220,13 +220,13 @@ func TestLintNeverChangesExitCode(t *testing.T) {
 	b := newBackend(t)
 	b.body = withLint(t, prOutcome("", "", "off", ""), twoFindings)
 	out := filepath.Join(t.TempDir(), "graphwake.sarif")
-	if line, code := b.exec(t, run{env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)}); code != 0 {
+	if line, code := b.exec(t, run{git: inRepo(specPath), env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)}); code != 0 {
 		t.Fatalf("exit %d with error findings, out %q", code, line)
 	}
 
 	// Error findings and a passed check: exit 0.
 	b.body = withLint(t, prOutcome("", "", "passed", ""), twoFindings)
-	if line, code := b.exec(t, run{env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out),
+	if line, code := b.exec(t, run{git: inRepo(specPath), env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out),
 		args: []string{"--fail-on", "breaking"}}); code != 0 {
 		t.Fatalf("exit %d with a passed check, out %q", code, line)
 	}
@@ -235,7 +235,7 @@ func TestLintNeverChangesExitCode(t *testing.T) {
 	b = newBackend(t)
 	b.body = withLint(t, prOutcome("upsert", "breaking", "failed", failedAffect), twoFindings)
 	out = filepath.Join(t.TempDir(), "graphwake.sarif")
-	line, code := b.exec(t, run{env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out),
+	line, code := b.exec(t, run{git: inRepo(specPath), env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out),
 		args: []string{"--fail-on", "affected"}})
 	if code != 1 || line != "::warning::graphwake: spec sent (pull request #42); "+failedAffect+"; SARIF file written (2 findings)" {
 		t.Fatalf("exit %d out %q", code, line)
@@ -247,7 +247,7 @@ func TestLintNeverChangesExitCode(t *testing.T) {
 	// A failed check with a lint the agent cannot read: still exit 1, the comment is written, the line warns.
 	b = newBackend(t)
 	b.body = withLint(t, prOutcome("upsert", "breaking", "failed", failedAffect), `{"checked":"yes","allFindings":7}`)
-	line, code = b.exec(t, run{env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, filepath.Join(t.TempDir(), "x.sarif")),
+	line, code = b.exec(t, run{git: inRepo(specPath), env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, filepath.Join(t.TempDir(), "x.sarif")),
 		args: []string{"--fail-on", "affected"}})
 	if code != 1 || line != "::warning::graphwake: spec sent (pull request #42); "+failedAffect+"; "+noFindings {
 		t.Fatalf("exit %d out %q", code, line)
@@ -262,7 +262,7 @@ func TestLintNeverChangesExitCode(t *testing.T) {
 	blocker := filepath.Join(t.TempDir(), "file")
 	os.WriteFile(blocker, []byte("x"), 0o600)
 	bad := filepath.Join(blocker, "graphwake.sarif")
-	line, code = b.exec(t, run{env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, bad)})
+	line, code = b.exec(t, run{git: inRepo(specPath), env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, bad)})
 	if code != 0 || line != "::warning::graphwake: spec sent (pull request #42); could not write the SARIF file "+bad {
 		t.Fatalf("exit %d out %q", code, line)
 	}
@@ -274,7 +274,7 @@ func TestSarifOnGitLabMergeRequest(t *testing.T) {
 	b.body = withLint(t, prOutcome("", "", "off", ""), twoFindings)
 	_, specPath := repoSpec(t)
 	out := filepath.Join(t.TempDir(), "graphwake.sarif")
-	line := b.run(t, run{env: sarifEnv(t, map[string]string{"GITLAB_CI": "true", "CI_MERGE_REQUEST_IID": "3"}, specPath, out)})
+	line := b.run(t, run{git: inRepo(specPath), env: sarifEnv(t, map[string]string{"GITLAB_CI": "true", "CI_MERGE_REQUEST_IID": "3"}, specPath, out)})
 	if line != "graphwake: spec sent (pull request #3); SARIF file written (2 findings)" {
 		t.Fatalf("out = %q", line)
 	}
@@ -291,7 +291,7 @@ func TestSarifOnGitLabStillIgnoresTheGate(t *testing.T) {
 	b.body = withLint(t, prOutcome("upsert", "breaking", "failed", failedAffect), twoFindings)
 	_, specPath := repoSpec(t)
 	out := filepath.Join(t.TempDir(), "graphwake.sarif")
-	line := b.run(t, run{env: sarifEnv(t, map[string]string{"GITLAB_CI": "true", "CI_MERGE_REQUEST_IID": "3"}, specPath, out),
+	line := b.run(t, run{git: inRepo(specPath), env: sarifEnv(t, map[string]string{"GITLAB_CI": "true", "CI_MERGE_REQUEST_IID": "3"}, specPath, out),
 		args: []string{"--fail-on", "affected"}})
 	if line != "WARNING graphwake: spec sent (pull request #3); SARIF file written (2 findings); "+failOnUnsupported {
 		t.Fatalf("out = %q", line)
@@ -306,7 +306,7 @@ func TestSarifIgnoredOnLiveUpload(t *testing.T) {
 	b.ghTip = mainSHA
 	b.ghPulls = `[]`
 	push := writePayload(t, `{"head_commit":{"message":"direct"},"repository":{"default_branch":"main"}}`)
-	line := b.run(t, run{env: sarifEnv(t, githubEnv("push", push, map[string]string{"GITHUB_REF": "refs/heads/main"}), specPath, out)})
+	line := b.run(t, run{git: inRepo(specPath), env: sarifEnv(t, githubEnv("push", push, map[string]string{"GITHUB_REF": "refs/heads/main"}), specPath, out)})
 	if line != "graphwake: spec sent (live)" {
 		t.Fatalf("out = %q", line)
 	}
@@ -361,16 +361,111 @@ func TestSarifAbsoluteSpecWithoutGitIsRelativeToTheWorkingFolder(t *testing.T) {
 	}
 }
 
-// git answers, but the spec is outside the repository and the working folder: the --spec value as given.
-func TestSarifSpecOutsideTheRepositoryKeepsTheSpecArgument(t *testing.T) {
+// git answers, but the spec is outside the repository and the working folder: an absolute path is no valid location,
+// so the findings are not asked for, no file is written and an old one is removed.
+func TestSarifSpecOutsideTheRepositoryWritesNothing(t *testing.T) {
 	b := newBackend(t)
 	b.body = withLint(t, prOutcome("", "", "off", ""), twoFindings)
 	_, specPath := repoSpec(t)
-	other := t.TempDir()
+	out := staleSarif(t)
+	line := b.run(t, run{env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out),
+		git: fakeGit{"rev-parse --show-toplevel": t.TempDir()}})
+	if line != "::warning::graphwake: spec sent (pull request #42); "+sarifOutside {
+		t.Fatalf("out = %q", line)
+	}
+	if _, has := hintsOf(t, b.sent()[0])["sarif"]; has {
+		t.Fatalf("sarif asked for a spec outside the repository: %v", b.sent()[0])
+	}
+	assertNoFile(t, out)
+}
+
+// inRepo is the git of the repository repoSpec made the spec in.
+func inRepo(specPath string) fakeGit {
+	return fakeGit{"rev-parse --show-toplevel": filepath.Dir(filepath.Dir(specPath))}
+}
+
+// staleSarif is a --sarif path where an earlier build left a file.
+func staleSarif(t *testing.T) string {
+	t.Helper()
 	out := filepath.Join(t.TempDir(), "graphwake.sarif")
-	b.run(t, run{env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out),
-		git: fakeGit{"rev-parse --show-toplevel": other}})
-	if uri, want := sarifURIOf(t, out), (&url.URL{Path: filepath.ToSlash(specPath)}).EscapedPath(); uri != want {
-		t.Fatalf("uri = %q, want %q", uri, want)
+	if err := os.WriteFile(out, []byte(`{"stale":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func assertNoFile(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("file at %s: %v", path, err)
+	}
+}
+
+// Every build that writes no file removes the one an earlier build left, so code scanning never reads stale findings.
+func TestSarifStaleFileRemovedWhenNoFileIsWritten(t *testing.T) {
+	notCheckedLint := `{"checked":false,"compared":false,"score":null,"newFindings":[],"allFindings":null,"converted":false}`
+	tests := []struct {
+		name, lint string
+		status     int
+		specURL    bool
+		want       string
+	}{
+		{"lint missing", lintAbsent, 200, false, "::warning::graphwake: spec sent (pull request #42); " + noFindings},
+		{"lint null", "null", 200, false, "::warning::graphwake: spec sent (pull request #42); " + noFindings},
+		{"not checked", notCheckedLint, 200, false, "::warning::graphwake: spec sent (pull request #42); " + notChecked},
+		{"send failed", lintAbsent, 401, false, "::warning::graphwake: invalid or missing ingest key, spec not sent"},
+		{"spec URL", twoFindings, 200, true, "::warning::graphwake: spec sent (pull request #42); " + sarifForURL},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := newBackend(t)
+			b.status = tt.status
+			b.body = withLint(t, prOutcome("", "", "off", ""), tt.lint)
+			_, specPath := repoSpec(t)
+			if tt.specURL {
+				app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, `{"openapi":"3.0.0"}`) }))
+				defer app.Close()
+				specPath = app.URL + "/swagger.json"
+			}
+			out := staleSarif(t)
+			line := b.run(t, run{git: inRepo(specPath), env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)})
+			if line != tt.want {
+				t.Fatalf("out = %q", line)
+			}
+			assertNoFile(t, out)
+		})
+	}
+}
+
+// The old file cannot be removed (here a folder with content sits at the path): one more warning, same exit code.
+func TestSarifStaleFileThatCannotBeRemovedWarns(t *testing.T) {
+	b := newBackend(t)
+	b.body = withLint(t, prOutcome("", "", "off", ""), lintAbsent)
+	_, specPath := repoSpec(t)
+	out := filepath.Join(t.TempDir(), "graphwake.sarif")
+	os.MkdirAll(filepath.Join(out, "inside"), 0o700)
+	line, code := b.exec(t, run{git: inRepo(specPath), env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)})
+	if code != 0 || line != "::warning::graphwake: spec sent (pull request #42); "+noFindings+"; could not remove the old SARIF file "+out {
+		t.Fatalf("exit %d out %q", code, line)
+	}
+}
+
+// A successful write replaces the old file and leaves no temporary file behind.
+func TestSarifWriteReplacesTheOldFileAndLeavesNoTempFile(t *testing.T) {
+	b := newBackend(t)
+	b.body = withLint(t, prOutcome("", "", "off", ""), twoFindings)
+	_, specPath := repoSpec(t)
+	out := staleSarif(t)
+	b.run(t, run{git: inRepo(specPath), env: sarifEnv(t, githubEnv("pull_request", privatePR(t), nil), specPath, out)})
+	if len(sarifResults(t, readSarif(t, out))) != 2 {
+		t.Fatal("old file not replaced")
+	}
+	entries, _ := os.ReadDir(filepath.Dir(out))
+	if len(entries) != 1 {
+		names := []string{}
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("folder holds %v", names)
 	}
 }

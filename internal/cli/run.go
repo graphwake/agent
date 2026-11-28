@@ -184,7 +184,7 @@ func upload(args []string, d Deps) int {
 	body.PullRequest = pr.hints(ctx)
 	encoded, err := ingest.Encode(body)
 	if err != nil {
-		r.Warn("%s", err.Error())
+		pr.failure(r, err.Error())
 		return 0
 	}
 

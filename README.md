@@ -240,7 +240,7 @@ GitHub code scanning and other SARIF viewers read. Needs agent 0.4.0 or later.
   result's message is `<title>: <what was found> (<JSON path>)`.
 - **Location.** Every result points at the spec file, relative to the repository root (found with
   `git rev-parse --show-toplevel`; without git, relative to the folder the agent runs in, so run it from the
-  repository root), with the line when Graphwake knows it. A Swagger 2.0 spec is converted to OpenAPI
+  repository root). A spec outside both gets no file (see below), with the line when Graphwake knows it. A Swagger 2.0 spec is converted to OpenAPI
   3.0 on arrival, so its results carry the file only, and the JSON path in the message is in the converted document.
 - **Never fails the build.** Findings do not change the exit code, with or without `--fail-on` (`--fail-on` is about
   breaking changes only). When no file can be written, the result line says why and the exit code stays the same:
@@ -251,7 +251,12 @@ GitHub code scanning and other SARIF viewers read. Needs agent 0.4.0 or later.
 | warning `the server did not return spec findings; no SARIF file written` | The Graphwake server does not return findings yet, or the service is an AsyncAPI service (findings are OpenAPI only). |
 | warning `spec findings were not checked for this upload; no SARIF file written` | Graphwake could not check this spec (for example, the check took too long). The next build checks it again. |
 | warning `--sarif needs a spec file, not a URL; no SARIF file written` | `--spec` is an `http(s)` URL, so there is no file in the repository to point at. |
+| warning `the spec is outside the repository; no SARIF file written` | The spec file is neither inside the repository nor inside the folder the agent runs in, so the results would have no valid location. |
 | warning `could not write the SARIF file <file>` | The path cannot be written (a missing permission, a folder in the way). |
+| warning `could not remove the old SARIF file <file>` | No file was written this time, and the one an earlier build left at the path could not be removed. |
+
+Whenever no file is written, a file an earlier build left at the path is removed, so code scanning never reads
+old findings. The file is written to a temporary file next to it and then renamed, so it is never half written.
 
 **GitHub code scanning.** Upload the file with GitHub's `upload-sarif` action. The job needs
 `security-events: write`; private and internal repositories need GitHub Code Security enabled for code scanning. The `if` skips the upload

@@ -110,6 +110,8 @@ func TestWriteSARIF_NoLineGivesFileOnlyLocation(t *testing.T) {
 		{RuleID: "r1", Title: "T1", Severity: "Warning", Message: "m", JSONPath: "$.x", Line: nil, HelpURI: "h"},
 		{RuleID: "r2", Title: "T2", Severity: "Warning", Message: "m", JSONPath: "$.y", Line: intp(0), HelpURI: "h"},
 		{RuleID: "r3", Title: "T3", Severity: "Warning", Message: "m", JSONPath: "$.z", Line: intp(-4), HelpURI: "h"},
+		// Converted: file only even when a line is sent.
+		{RuleID: "r4", Title: "T4", Severity: "Warning", Message: "m", JSONPath: "$.w", Line: intp(7), HelpURI: "h"},
 	}}
 	_, doc := writeAndRead(t, "swagger.json", lint)
 	for i, x := range runOf(t, doc)["results"].([]any) {
@@ -146,5 +148,36 @@ func TestWriteSARIF_UnwritablePathIsAnError(t *testing.T) {
 	os.WriteFile(blocker, []byte("x"), 0o600)
 	if err := WriteSARIF(filepath.Join(blocker, "out.sarif"), "openapi.json", ingest.Lint{Checked: true}); err == nil {
 		t.Fatal("want an error writing under a file")
+	}
+}
+
+// A converted spec never gets a region, even with a line; the same finding unconverted does.
+func TestWriteSARIF_ConvertedNeverHasARegion(t *testing.T) {
+	f := []ingest.Finding{{RuleID: "r", Title: "T", Severity: "Error", JSONPath: "$.x", Line: intp(7), HelpURI: "h"}}
+	for _, converted := range []bool{true, false} {
+		raw, _ := writeAndRead(t, "swagger.json", ingest.Lint{Checked: true, Converted: converted, AllFindings: f})
+		if has := strings.Contains(raw, `"startLine"`); has == converted {
+			t.Errorf("converted %v: startLine present %v: %s", converted, has, raw)
+		}
+	}
+}
+
+// The file is written through a temporary file and a rename: an old file is replaced, nothing else is left.
+func TestWriteSARIF_AtomicReplaceLeavesNoTempFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "graphwake.sarif")
+	os.WriteFile(path, []byte("old"), 0o600)
+	if err := WriteSARIF(path, "openapi.json", ingest.Lint{Checked: true, AllFindings: []ingest.Finding{}}); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := os.ReadDir(dir)
+	if len(entries) != 1 || entries[0].Name() != "graphwake.sarif" {
+		t.Fatalf("folder = %v", entries)
+	}
+	if data, _ := os.ReadFile(path); !strings.Contains(string(data), `"version": "2.1.0"`) {
+		t.Fatalf("file = %s", data)
+	}
+	if info, _ := os.Stat(path); info.Mode().Perm() != 0o644 {
+		t.Fatalf("mode = %v", info.Mode())
 	}
 }

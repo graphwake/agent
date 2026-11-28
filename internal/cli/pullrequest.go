@@ -37,7 +37,9 @@ const (
 	sarifNoFindings  = "the server did not return spec findings; no SARIF file written"
 	sarifNotChecked  = "spec findings were not checked for this upload; no SARIF file written"
 	sarifSpecIsURL   = "--sarif needs a spec file, not a URL; no SARIF file written"
+	sarifOutsideRepo = "the spec is outside the repository; no SARIF file written"
 	sarifWriteFailed = "could not write the SARIF file "
+	sarifStaleFile   = "could not remove the old SARIF file "
 )
 
 // prStep is the pull request part of an upload on an open pull request build: the hints sent with the spec, then
@@ -57,9 +59,11 @@ type prStep struct {
 	gh      github.API
 	ado     azuredevops.API
 	budget  platformBudget
-	// sarif is the SARIF file to write ("" = none); specPath is the spec file it points at.
-	sarif, specPath string
-	git             gitx.Runner
+	// sarifOut is the --sarif path ("" = none): a file left there by an earlier build is removed whenever this one
+	// writes none. sarif is the same path while the findings are still asked for ("" once a warning dropped them);
+	// sarifLoc is the spec's repository-relative path the results point at. specPath is the --spec value.
+	sarifOut, sarif, sarifLoc, specPath string
+	git                                 gitx.Runner
 
 	warnings []string
 }
@@ -71,7 +75,7 @@ func newPRStep(cfg Config, info ci.Info, p plan, gh github.API, d Deps) *prStep 
 		return nil
 	}
 	s := &prStep{pr: p.ctx.PRID, info: info, gh: gh, budget: platformBudget{left: d.PlatformDeadline},
-		sarif: cfg.SARIF, specPath: cfg.Spec, git: d.Git}
+		sarifOut: cfg.SARIF, sarif: cfg.SARIF, specPath: cfg.Spec, git: d.Git}
 	if s.sarif != "" && spec.IsURL(cfg.Spec) {
 		// A spec read from a URL has no file in the repository for the findings to point at.
 		s.sarif = ""
@@ -113,6 +117,16 @@ func (s *prStep) warn(w string) { s.warnings = append(s.warnings, w) }
 func (s *prStep) hints(ctx context.Context) *ingest.PullRequestHints {
 	if s == nil {
 		return nil
+	}
+	if s.sarif != "" {
+		// Ask for the findings only when the results can point at a file in the repository.
+		loc, ok := s.specLocation(ctx)
+		if ok {
+			s.sarifLoc = loc
+		} else {
+			s.sarif = ""
+			s.warn(sarifOutsideRepo)
+		}
 	}
 	if s.platform == "" {
 		if s.sarif != "" {
@@ -194,14 +208,19 @@ func (s *prStep) finish(ctx context.Context, r *report.Reporter, success string,
 			parts = append(parts, m)
 		}
 	}
+	written := false
 	if s.sarif != "" {
 		var lint *ingest.Lint
 		if out != nil {
 			lint = out.Lint
 		}
-		if done := s.writeSARIF(ctx, lint); done != "" {
+		if done := s.writeSARIF(lint); done != "" {
 			parts = append(parts, done)
+			written = true
 		}
+	}
+	if !written {
+		s.dropSARIF()
 	}
 	line := strings.Join(append(parts, s.warnings...), "; ")
 	if failed || invalid || len(s.warnings) > 0 {
@@ -217,7 +236,7 @@ func (s *prStep) finish(ctx context.Context, r *report.Reporter, success string,
 
 // writeSARIF writes the findings of the answer's lint to the SARIF file. It returns the text for the line when the
 // file was written; every other outcome is a warning.
-func (s *prStep) writeSARIF(ctx context.Context, lint *ingest.Lint) string {
+func (s *prStep) writeSARIF(lint *ingest.Lint) string {
 	switch {
 	case lint == nil:
 		s.warn(sarifNoFindings) // an older server, an AsyncAPI service, or a lint that could not be read
@@ -229,7 +248,7 @@ func (s *prStep) writeSARIF(ctx context.Context, lint *ingest.Lint) string {
 		s.warn(sarifNoFindings)
 		return ""
 	}
-	if err := report.WriteSARIF(s.sarif, s.specLocation(ctx), *lint); err != nil {
+	if err := report.WriteSARIF(s.sarif, s.sarifLoc, *lint); err != nil {
 		s.warn(sarifWriteFailed + s.sarif)
 		return ""
 	}
@@ -240,26 +259,41 @@ func (s *prStep) writeSARIF(ctx context.Context, lint *ingest.Lint) string {
 	return "SARIF file written (" + strconv.Itoa(n) + " findings)"
 }
 
+// dropSARIF removes a SARIF file an earlier build left at the --sarif path, so code scanning never reads stale
+// findings from a build that wrote none. Nothing at the path is fine; a failed removal is a warning.
+func (s *prStep) dropSARIF() {
+	if s.sarifOut == "" {
+		return
+	}
+	if _, err := os.Lstat(s.sarifOut); err != nil {
+		return // nothing there (or a path that cannot hold a file)
+	}
+	if err := os.Remove(s.sarifOut); err != nil && !errors.Is(err, os.ErrNotExist) {
+		s.warn(sarifStaleFile + s.sarifOut)
+	}
+}
+
 // specLocation is the spec file relative to the repository root when git can tell where the root is and the file
 // is inside it, else relative to the working folder when the file is inside that (the agent runs from the
-// repository root in CI); otherwise the --spec value, cleaned, with forward slashes.
-func (s *prStep) specLocation(ctx context.Context) string {
+// repository root in CI). ok is false when neither holds: an absolute path is no valid location for the results.
+func (s *prStep) specLocation(ctx context.Context) (loc string, ok bool) {
 	abs, err := filepath.Abs(s.specPath)
-	if err == nil {
-		if s.git != nil {
-			if top, err := gitx.TopLevel(ctx, s.git); err == nil && strings.TrimSpace(top) != "" {
-				if rel, ok := inside(filepath.FromSlash(strings.TrimSpace(top)), abs); ok {
-					return rel
-				}
-			}
-		}
-		if wd, err := os.Getwd(); err == nil {
-			if rel, ok := inside(wd, abs); ok {
-				return rel
+	if err != nil {
+		return "", false
+	}
+	if s.git != nil {
+		if top, err := gitx.TopLevel(ctx, s.git); err == nil && strings.TrimSpace(top) != "" {
+			if rel, ok := inside(filepath.FromSlash(strings.TrimSpace(top)), abs); ok {
+				return rel, true
 			}
 		}
 	}
-	return filepath.ToSlash(filepath.Clean(s.specPath))
+	if wd, err := os.Getwd(); err == nil {
+		if rel, ok := inside(wd, abs); ok {
+			return rel, true
+		}
+	}
+	return "", false
 }
 
 // inside returns file relative to root, with forward slashes, when it is inside root.
@@ -282,6 +316,7 @@ func realPath(p string) string {
 // failure prints a failed send with the step's warnings on the same line.
 func (s *prStep) failure(r *report.Reporter, warning string) {
 	if s != nil {
+		s.dropSARIF()
 		warning = strings.Join(append([]string{warning}, s.warnings...), "; ")
 	}
 	r.Warn("%s", warning)
