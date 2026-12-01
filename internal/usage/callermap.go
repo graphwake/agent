@@ -135,11 +135,11 @@ func (m *CallerMap) Name(value string, addr netip.Addr) (string, bool) {
 }
 
 // KeyName returns the name for a map-only key (Record.CallerKey). A key is tried against the exact rows alone, never
-// against a prefix.
+// against a prefix. Like Name's value, the key is trimmed first.
 func (m *CallerMap) KeyName(key string) (string, bool) {
 	if m == nil {
 		return "", false
 	}
-	name, ok := m.exact[key]
+	name, ok := m.exact[strings.TrimSpace(key)]
 	return name, ok
 }

@@ -129,3 +129,16 @@ func TestCallerMap_BadRowStopsWithRowNumberOnly(t *testing.T) {
 		t.Errorf("empty map named %q", got)
 	}
 }
+
+// A key is trimmed like a caller value is: the same row names " k " and "k".
+func TestCallerMap_KeyNameTrimsLikeName(t *testing.T) {
+	m := mustCallerMap(t, "5f2kq81abc,partner-feed\n")
+	for _, key := range []string{"5f2kq81abc", " 5f2kq81abc", "5f2kq81abc\t", "  5f2kq81abc  "} {
+		if got, ok := m.KeyName(key); !ok || got != "partner-feed" {
+			t.Errorf("KeyName(%q) = %q, %v", key, got, ok)
+		}
+		if got, ok := m.Name(key, netip.Addr{}); !ok || got != "partner-feed" {
+			t.Errorf("Name(%q) = %q, %v", key, got, ok)
+		}
+	}
+}

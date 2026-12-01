@@ -195,7 +195,11 @@ func (m *Matcher) matchByHost(r Record, path string) (e Endpoint, s Service, ok,
 
 // match finds the endpoint of this service with the method and a path that matches segment by segment. Among several,
 // the one with the most literal segments wins, then the one whose first literal comes earlier, then the first listed.
+// A record without a method (a source route that gives no template, such as API Gateway's $default) matches nothing.
 func (svc *service) match(method, path string) (Endpoint, Service, bool) {
+	if method == "" {
+		return Endpoint{}, Service{}, false
+	}
 	segs := segments(path)
 	var best *template
 	for i := range svc.endpoints {
