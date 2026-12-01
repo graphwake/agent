@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"reflect"
 	"sort"
 	"strings"
@@ -164,5 +165,55 @@ func TestEncode_default_row_limit(t *testing.T) {
 	}
 	if _, err := Encode(Snapshot{Rows: make([]Row, DefaultMaxRows+1)}); !errors.Is(err, ErrTooLarge) {
 		t.Errorf("Encode, 50001 rows with the default limit: err = %v, want ErrTooLarge", err)
+	}
+}
+
+// neverSerialisedBodies runs records that carry rec's map-only values through every preset's summary, as the agent
+// sends it, and returns the encoded bodies.
+func neverSerialisedBodies(t *testing.T, rec Record) [][]byte {
+	t.Helper()
+	var bodies [][]byte
+	for _, preset := range PresetNames() {
+		a := NewAggregator(mustMatcher(t, shop(), ""), false)
+		for _, caller := range []string{"checkout-web", "", "10.20.30.40"} {
+			r := rec
+			r.Caller = caller
+			a.Add(r)
+		}
+		s, err := a.Snapshot(preset, "1.0.0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(s.Rows) != 1 {
+			t.Fatalf("%s: rows %+v", preset, s.Rows)
+		}
+		body, err := Encode(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodies = append(bodies, body)
+	}
+	return bodies
+}
+
+func TestClientAddrNeverSerialised(t *testing.T) {
+	for _, addr := range []string{"10.20.30.41", "2001:db8::7"} {
+		rec := Record{Kind: "client", Method: "GET", Host: "orders.internal", Path: "/v1/orders/7", Count: 2,
+			Day: "2026-11-10", ClientAddr: netip.MustParseAddr(addr)}
+		for _, body := range neverSerialisedBodies(t, rec) {
+			if strings.Contains(string(body), addr) || strings.Contains(string(body), "10.20.30") {
+				t.Errorf("body holds an address: %s", body)
+			}
+		}
+	}
+}
+
+func TestCallerKeyNeverSerialised(t *testing.T) {
+	rec := Record{Kind: "client", Method: "GET", Host: "orders.internal", Path: "/v1/orders/7", Count: 2,
+		Day: "2026-11-10", CallerKey: "k3y1d9x2qa"}
+	for _, body := range neverSerialisedBodies(t, rec) {
+		if strings.Contains(string(body), "k3y1d9x2qa") {
+			t.Errorf("body holds the caller key: %s", body)
+		}
 	}
 }

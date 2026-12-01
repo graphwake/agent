@@ -19,25 +19,27 @@ import (
 )
 
 const usageHelp = `usage: graphwake usage --source <preset> [--input <file>] [--url <api-url>] [--service <name>]
-                       [--caller-field <field>] [--no-counts] [--dry-run]
+                       [--caller-field <field>] [--caller-map <file>] [--no-counts] [--dry-run]
        graphwake usage query --source <preset>
 Reads a gateway log or trace export from --input or stdin and sends Graphwake a summary: which caller used which
 endpoint, how often and when last. Other than the one value you choose as the caller name, nothing from a request
 is sent. A caller name that matches one of the withholding rules listed in the README is withheld; the rules are a
 safety net, not a guarantee, so choose a caller field that holds a client or application name.
+--caller-map names a CSV file of match,name rows (an exact value, an address or a CIDR prefix, and the name to send)
+that names callers the input only knows by an address or a key; the file is never sent.
 Presets: apim, appinsights, datadog, generic, kong, nginx, otel. "graphwake usage query" prints the query or configuration that produces the input.
 --dry-run prints the summary that would be sent and what is not sent; it sends no summary, it only fetches the
 endpoint list with the usage key. In CI always pass --input.
 The usage key is read from GRAPHWAKE_USAGE_KEY (--key is accepted but not recommended).
 Environment variables (a flag wins over its variable): GRAPHWAKE_USAGE_SOURCE, GRAPHWAKE_USAGE_INPUT,
 GRAPHWAKE_USAGE_KEY, GRAPHWAKE_URL (for --url), GRAPHWAKE_USAGE_SERVICE, GRAPHWAKE_USAGE_CALLER_FIELD,
-GRAPHWAKE_USAGE_NO_COUNTS, GRAPHWAKE_USAGE_DRY_RUN.`
+GRAPHWAKE_CALLER_MAP, GRAPHWAKE_USAGE_NO_COUNTS, GRAPHWAKE_USAGE_DRY_RUN.`
 
 // usageConfig is the resolved usage configuration: flags first, then GRAPHWAKE_USAGE_* variables (the API URL:
-// GRAPHWAKE_URL).
+// GRAPHWAKE_URL; the caller map: GRAPHWAKE_CALLER_MAP).
 type usageConfig struct {
-	Source, Input, Key, URL, Service, CallerField string
-	NoCounts, DryRun                              bool
+	Source, Input, Key, URL, Service, CallerField, CallerMap string
+	NoCounts, DryRun                                         bool
 }
 
 // parseUsage reads the usage flags and fills the gaps from the environment.
@@ -51,6 +53,7 @@ func parseUsage(args []string, getenv func(string) string) (usageConfig, error) 
 	fs.StringVar(&c.URL, "url", "", "")
 	fs.StringVar(&c.Service, "service", "", "")
 	fs.StringVar(&c.CallerField, "caller-field", "", "")
+	fs.StringVar(&c.CallerMap, "caller-map", "", "")
 	fs.BoolVar(&c.NoCounts, "no-counts", false, "")
 	fs.BoolVar(&c.DryRun, "dry-run", false, "")
 	if err := fs.Parse(args); err != nil {
@@ -76,6 +79,10 @@ func parseUsage(args []string, getenv func(string) string) (usageConfig, error) 
 	fill(&c.Key, "KEY")
 	fill(&c.Service, "SERVICE")
 	fill(&c.CallerField, "CALLER_FIELD")
+	if c.CallerMap == "" {
+		c.CallerMap = getenv("GRAPHWAKE_CALLER_MAP")
+	}
+	c.CallerMap = strings.TrimSpace(c.CallerMap)
 	if !set["no-counts"] {
 		c.NoCounts = truthy(getenv("GRAPHWAKE_USAGE_NO_COUNTS"))
 	}
@@ -193,6 +200,11 @@ func usageSend(args []string, d Deps) int {
 		r.Warn("usage not sent: GRAPHWAKE_URL must be an http(s) URL")
 		return 0
 	}
+	callers, problem := loadCallerMap(cfg.CallerMap)
+	if problem != "" {
+		r.Warn("usage not sent: %s", problem)
+		return 0
+	}
 	in, closeInput, problem := openUsageInput(cfg.Input, d.Stdin)
 	if problem != "" {
 		r.Warn("usage not sent: %s", problem)
@@ -201,12 +213,16 @@ func usageSend(args []string, d Deps) int {
 	defer closeInput()
 
 	ctx := context.Background()
-	s, ok := buildSummary(ctx, r, cfg, preset, in, d.Version, newUsageClient(cfg, d, platform))
+	s, ok := buildSummary(ctx, r, cfg, preset, in, callers, d.Version, newUsageClient(cfg, d, platform))
 	if !ok {
 		return 0
 	}
 	if cfg.DryRun {
 		usage.RenderDryRun(d.Out, s.body, s.unmatched, s.snap.WithheldRequests, s.snap.AnonymousRequests)
+		if callers != nil {
+			fmt.Fprintf(d.Out, "Mapped by caller map: %d\n", s.mapped)
+			fmt.Fprintf(d.Out, "Left unnamed: %d\n", usage.AddCount(s.snap.WithheldRequests, s.snap.AnonymousRequests))
+		}
 		if s.skipped > 0 {
 			io.WriteString(d.Out, unreadLines(s.skipped)+"\n")
 		}
@@ -233,6 +249,7 @@ type summary struct {
 	body      []byte // the encoded snap, exactly as it is sent
 	unmatched []usage.PrefixCount
 	requests  int64 // every request read, saturating
+	mapped    int64 // requests the caller map named, saturating
 	skipped   int64 // lines or elements the preset could not read
 	partial   bool  // the tool said its export is incomplete
 }
@@ -257,7 +274,7 @@ func newUsageClient(cfg usageConfig, d Deps, platform ci.Platform) *usage.Client
 // buildSummary fetches the templates, reads the input into an aggregate and encodes the snapshot. ok is false when
 // the run is over (the reason was reported).
 func buildSummary(ctx context.Context, r *report.Reporter, cfg usageConfig, preset usage.Preset, in io.Reader,
-	version string, graphwake templateSource) (s summary, ok bool) {
+	callers *usage.CallerMap, version string, graphwake templateSource) (s summary, ok bool) {
 	templates, res := graphwake.Templates(ctx)
 	if !res.OK {
 		r.Warn("%s", res.Warning)
@@ -276,6 +293,9 @@ func buildSummary(ctx context.Context, r *report.Reporter, cfg usageConfig, pres
 	parsed, err := preset.Parse(content, usage.ParseOptions{CallerField: cfg.CallerField}, func(rec usage.Record) {
 		records++
 		s.requests = usage.AddCount(s.requests, max(rec.Count, 1))
+		if mapCaller(callers, &rec) {
+			s.mapped = usage.AddCount(s.mapped, max(rec.Count, 1))
+		}
 		agg.Add(rec)
 	})
 	s.skipped, s.partial = parsed.Skipped, parsed.Partial
@@ -337,6 +357,38 @@ func sendSummary(ctx context.Context, r *report.Reporter, s summary, client *usa
 }
 
 const noInput = "no input (give --input or pipe a file)"
+
+// loadCallerMap reads the --caller-map file; nil when none is given. problem is the warning when it cannot be used:
+// it names a bad row by its number, never the path or a row's content.
+func loadCallerMap(path string) (m *usage.CallerMap, problem string) {
+	if path == "" {
+		return nil, ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, "the caller map file could not be opened"
+	}
+	defer f.Close()
+	if m, err = usage.LoadCallerMap(f); err != nil {
+		return nil, err.Error() // LoadCallerMap's errors hold a row number at most
+	}
+	return m, ""
+}
+
+// mapCaller names rec's caller from the map: its map-only key against the exact rows first, then its caller against
+// the exact rows, then the longest prefix holding its client address (or its caller, when that is an address). A hit
+// replaces rec.Caller, which then still goes through the withholding guard; without one rec is left as it is, and
+// its key is never the caller. mapped reports a hit.
+func mapCaller(m *usage.CallerMap, rec *usage.Record) (mapped bool) {
+	name, ok := m.KeyName(rec.CallerKey)
+	if !ok {
+		name, ok = m.Name(rec.Caller, rec.ClientAddr)
+	}
+	if ok {
+		rec.Caller = name
+	}
+	return ok
+}
 
 // contentReader passes reads through and notes whether anything but white space and a byte order mark went by: an
 // input with content that held no requests is told from an empty one.

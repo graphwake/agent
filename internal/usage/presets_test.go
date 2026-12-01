@@ -1,6 +1,8 @@
 package usage
 
 import (
+	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -715,5 +717,100 @@ func TestParsers_line_over_the_cap_is_skipped(t *testing.T) {
 					res.Skipped, err, wantRecords, wantSkipped)
 			}
 		}
+	}
+}
+
+// gzipFixtures is one testdata file per input form.
+var gzipFixtures = map[string]string{
+	"apim-log-analytics.json":        "apim",
+	"appinsights-log-analytics.json": "appinsights",
+	"datadog-aggregate.json":         "datadog",
+	"generic.csv":                    "generic",
+	"generic.json":                   "generic",
+	"kong-file-log.jsonl":            "kong",
+	"kong-http-log-batch.json":       "kong",
+	"nginx-usage.log":                "nginx",
+	"otel-file-exporter.jsonl":       "otel",
+}
+
+func gzipBytes(t *testing.T, parts ...[]byte) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	w := gzip.NewWriter(&b)
+	for _, p := range parts {
+		if _, err := w.Write(p); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Flush(); err != nil { // everything written so far can be read back from a cut stream
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+var fixedNow = ParseOptions{Now: func() time.Time { return time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC) }}
+
+func TestGzipInputRead(t *testing.T) {
+	for file, preset := range gzipFixtures {
+		data, err := os.ReadFile(filepath.Join("testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain, plainSkipped, err := parse(t, preset, string(data), fixedNow)
+		if err != nil || plainSkipped != 0 || len(plain) == 0 {
+			t.Fatalf("%s plain: %d records, skipped %d, err %v", file, len(plain), plainSkipped, err)
+		}
+		// Also two gzip members one after the other, as rotated logs are joined with cat.
+		for name, gz := range map[string][]byte{
+			"one member":  gzipBytes(t, data),
+			"two members": append(gzipBytes(t, data[:len(data)/2]), gzipBytes(t, data[len(data)/2:])...),
+		} {
+			got, skipped, err := parse(t, preset, string(gz), fixedNow)
+			if err != nil || skipped != 0 {
+				t.Errorf("%s %s: skipped %d, err %v", file, name, skipped, err)
+			}
+			if !reflect.DeepEqual(got, plain) {
+				t.Errorf("%s %s: records =\n%s\nwant\n%s", file, name, dump(got), dump(plain))
+			}
+		}
+	}
+}
+
+func TestTruncatedGzipCountsSkipped(t *testing.T) {
+	for file, preset := range gzipFixtures {
+		data, err := os.ReadFile(filepath.Join("testdata", file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		plain, _, _ := parse(t, preset, string(data), fixedNow)
+		whole := gzipBytes(t, data, []byte("\n"), data)
+		// Cut the stream inside the second copy, inside the trailer, and right after the header.
+		for _, keep := range []int{len(whole) - 25, len(whole) - 4, 12} {
+			cut := whole[:keep]
+			got, skipped, err := parse(t, preset, string(cut), fixedNow)
+			if keep == 12 {
+				// Nothing could be read: the cut is the one skipped element, and the parser says the input has
+				// nothing it can read.
+				if len(got) != 0 || skipped != 1 || err == nil || strings.Contains(err.Error(), "reading the input") {
+					t.Errorf("%s cut after the header: %d records, skipped %d, err %v", file, len(got), skipped, err)
+				}
+				continue
+			}
+			if err != nil || skipped < 1 || len(got) < len(plain) {
+				t.Errorf("%s cut at %d of %d: %d records (want >= %d), skipped %d (want >= 1), err %v", file, keep,
+					len(whole), len(got), len(plain), skipped, err)
+			}
+		}
+	}
+
+	// A read error of the file under the gzip stream is still a read error.
+	gz := gzipBytes(t, []byte(`{"time":"2026-11-18T10:12:44Z","method":"GET","path":"/v1/orders/1","caller":"a"}`+"\n"))
+	r := io.MultiReader(bytes.NewReader(gz[:len(gz)-10]), iotest.ErrReader(errors.New("disk on fire")))
+	p, _ := PresetByName("nginx")
+	if _, err := p.Parse(r, ParseOptions{}, func(Record) {}); err == nil || !strings.Contains(err.Error(), "disk on fire") {
+		t.Errorf("err = %v, want the read error", err)
 	}
 }

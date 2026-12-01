@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -762,5 +763,151 @@ func TestUsage_query_internal_error_is_one_warning_and_exit_zero(t *testing.T) {
 	if code := usageCommand([]string{"query", "--source", "nginx"}, d); code != 0 ||
 		out.String() != "WARNING graphwake: usage not sent: internal error\n" {
 		t.Fatalf("code %d, out %q", code, out.String())
+	}
+}
+
+// callerMapCSV maps one name, a prefix and a key the input never holds.
+const callerMapCSV = "match,name\ncheckout-web,Checkout Web\n10.0.0.0/8,internal-batch\nAKIAUNUSEDKEY,unused-partner\n"
+
+// callerMapInput: 3 requests from a mapped name, 4 from a mapped address, 2 from an address the map does not hold
+// (withheld), 1 from a name the map does not hold (sent as it is) and 5 without a caller name.
+const callerMapInput = `caller,service,method,path,count,lastSeen
+checkout-web,orders,GET,/v1/orders/1,3,2026-11-18
+10.1.2.3,orders,GET,/v1/orders/2,4,2026-11-18
+192.168.7.9,orders,GET,/v1/orders/3,2,2026-11-18
+billing-worker,orders,GET,/v1/orders,1,2026-11-18
+,orders,GET,/v1/orders/4,5,2026-11-18
+`
+
+func writeCallerMap(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "callers-secret-path.csv")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestCallerMap_FileNeverInBody(t *testing.T) {
+	b := newBackend(t)
+	mapPath := writeCallerMap(t, callerMapCSV)
+	out := b.usageRun(t, run{args: []string{"--source", "generic", "--input", writeInput(t, callerMapInput),
+		"--caller-map", mapPath}}, false)
+	if len(b.usagePosts) != 1 {
+		t.Fatalf("out = %q, %d posts", out, len(b.usagePosts))
+	}
+	var snap usage.Snapshot
+	if err := json.Unmarshal(b.usagePosts[0].Body, &snap); err != nil {
+		t.Fatal(err)
+	}
+	callers := map[string]bool{}
+	for _, row := range snap.Rows {
+		callers[row.Caller] = true
+	}
+	if len(callers) != 3 || !callers["Checkout Web"] || !callers["internal-batch"] || !callers["billing-worker"] ||
+		snap.WithheldRequests != 2 || snap.AnonymousRequests != 5 {
+		t.Fatalf("snapshot %+v", snap)
+	}
+	// Dry run with the variable instead of the flag: the same names, and the output holds no more than the body.
+	dry := b.usageRun(t, run{env: map[string]string{"GRAPHWAKE_CALLER_MAP": mapPath},
+		args: []string{"--source", "generic", "--input", writeInput(t, callerMapInput), "--dry-run"}}, true)
+	if !strings.Contains(dry, `"caller":"internal-batch"`) {
+		t.Fatalf("dry run did not use the map from GRAPHWAKE_CALLER_MAP:\n%s", dry)
+	}
+	for _, text := range []string{string(b.usagePosts[0].Body), out, dry} {
+		for _, never := range []string{"checkout-web", "10.0.0.0", "10.1.2.3", "192.168", "AKIAUNUSEDKEY",
+			"unused-partner", "callers-secret-path", "match,name"} {
+			if strings.Contains(text, never) {
+				t.Errorf("%q leaked into %s", never, text)
+			}
+		}
+	}
+}
+
+func TestDryRunShowsMappedAndUnnamedCounts(t *testing.T) {
+	b := newBackend(t)
+	out := b.usageRun(t, run{args: []string{"--source", "generic", "--input", writeInput(t, callerMapInput),
+		"--caller-map", writeCallerMap(t, callerMapCSV), "--dry-run"}}, true)
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if lines[len(lines)-2] != "Mapped by caller map: 7" || lines[len(lines)-1] != "Left unnamed: 7" {
+		t.Fatalf("out =\n%s", out)
+	}
+	// Without a map neither line is printed.
+	out = b.usageRun(t, run{args: []string{"--source", "generic", "--input", writeInput(t, callerMapInput), "--dry-run"}}, true)
+	if strings.Contains(out, "Mapped by caller map") || strings.Contains(out, "Left unnamed") {
+		t.Fatalf("out =\n%s", out)
+	}
+	if len(b.usagePosts) != 0 {
+		t.Fatalf("%d posts", len(b.usagePosts))
+	}
+}
+
+// readSpy notes whether anything read the input.
+type readSpy struct {
+	r    io.Reader
+	read bool
+}
+
+func (s *readSpy) Read(p []byte) (int, error) {
+	s.read = true
+	return s.r.Read(p)
+}
+
+// A caller map that cannot be used stops the run before anything is fetched or read; the warning names the row,
+// never its content or the file's path.
+func TestUsage_bad_caller_map_stops_before_reading(t *testing.T) {
+	b := newBackend(t)
+	for map_, want := range map[string]string{
+		writeCallerMap(t, "match,name\nokhttp,android\n10.0.0.0/33,secret-team\n"): "WARNING graphwake: usage not sent: caller map row 3: the CIDR is not valid",
+		writeCallerMap(t, "okhttp,android\nAKIASECRETKEY,\n"):                      "WARNING graphwake: usage not sent: caller map row 2: the name is empty",
+		filepath.Join(t.TempDir(), "callers-secret-path.csv"):                      "WARNING graphwake: usage not sent: the caller map file could not be opened",
+	} {
+		for _, dry := range []bool{false, true} {
+			spy := &readSpy{r: strings.NewReader(callerMapInput)}
+			args := []string{"--source", "generic", "--caller-map", map_}
+			if dry {
+				args = append(args, "--dry-run")
+			}
+			out := b.usageRun(t, run{args: args, stdin: spy}, false)
+			if out != want || spy.read {
+				t.Errorf("out = %q (input read: %v), want %q", out, spy.read, want)
+			}
+		}
+	}
+	if b.usageGets != 0 || len(b.usagePosts) != 0 {
+		t.Fatalf("%d templates calls, %d posts", b.usageGets, len(b.usagePosts))
+	}
+}
+
+// The map is tried with the map-only key first, then the caller name, then the client address. The key is never the
+// caller: without a hit the record keeps its own caller.
+func TestMapCaller_order(t *testing.T) {
+	m, err := usage.LoadCallerMap(strings.NewReader("key-1,by-key\nname-1,by-name\n10.0.0.0/8,by-addr\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := netip.MustParseAddr("10.1.1.1")
+	for _, c := range []struct {
+		rec        usage.Record
+		want       string
+		wantMapped bool
+	}{
+		{usage.Record{CallerKey: "key-1", Caller: "name-1", ClientAddr: addr}, "by-key", true},
+		{usage.Record{CallerKey: "key-2", Caller: " name-1 ", ClientAddr: addr}, "by-name", true},
+		{usage.Record{CallerKey: "key-2", Caller: "other", ClientAddr: addr}, "by-addr", true},
+		{usage.Record{CallerKey: "key-2", Caller: "other"}, "other", false},
+		{usage.Record{CallerKey: "key-2"}, "", false},
+		{usage.Record{Caller: "10.2.2.2"}, "by-addr", true},
+		{usage.Record{Caller: "172.16.0.1"}, "172.16.0.1", false}, // the guard withholds it later
+	} {
+		rec := c.rec
+		mapped := mapCaller(m, &rec)
+		if rec.Caller != c.want || mapped != c.wantMapped {
+			t.Errorf("%+v: caller %q mapped %v, want %q %v", c.rec, rec.Caller, mapped, c.want, c.wantMapped)
+		}
+	}
+	rec := usage.Record{CallerKey: "key-1", Caller: "name-1"}
+	if mapCaller(nil, &rec) || rec.Caller != "name-1" {
+		t.Errorf("nil map changed the record: %+v", rec)
 	}
 }

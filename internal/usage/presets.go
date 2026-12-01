@@ -3,6 +3,7 @@ package usage
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -89,15 +90,62 @@ func PresetNames() []string {
 
 const dayLayout = "2006-01-02"
 
-// openInput wraps r and drops a UTF-8 byte order mark and leading white space. first is the first byte of the
+// openInput wraps r and drops a UTF-8 byte order mark and leading white space. An input that starts with the gzip
+// magic bytes is read decompressed (members one after another, as cat joins them). first is the first byte of the
 // content; ok is false when there is no content.
 func openInput(r io.Reader) (br *bufio.Reader, first byte, ok bool, err error) {
 	br = bufio.NewReader(r)
+	if magic, _ := br.Peek(2); bytes.Equal(magic, []byte{0x1f, 0x8b}) {
+		src := &errorNoter{r: br}
+		zr, err := gzip.NewReader(src)
+		if err != nil {
+			return br, 0, false, src.cut(err)
+		}
+		br = bufio.NewReader(&gzipInput{zr: zr, src: src})
+	}
 	if bom, _ := br.Peek(3); bytes.Equal(bom, []byte("\xef\xbb\xbf")) {
 		_, _ = br.Discard(3)
 	}
 	first, ok, err = skipSpace(br)
 	return br, first, ok, err
+}
+
+// errInputCut is the read error of a gzip input that ends early or is damaged. finish counts it as one skipped
+// element, so what was read before it still counts.
+var errInputCut = errors.New("the compressed input ends early or is damaged")
+
+// errorNoter passes reads through and keeps the last error other than io.EOF, so that a read error of the input
+// itself can be told from a problem of the gzip stream on top of it.
+type errorNoter struct {
+	r   io.Reader
+	err error
+}
+
+func (e *errorNoter) Read(p []byte) (int, error) {
+	n, err := e.r.Read(p)
+	if err != nil && err != io.EOF {
+		e.err = err
+	}
+	return n, err
+}
+
+// cut turns an error of the gzip stream into errInputCut and leaves a read error of the input as it is.
+func (e *errorNoter) cut(err error) error {
+	if err == nil || err == io.EOF || e.err != nil && err == e.err {
+		return err
+	}
+	return errInputCut
+}
+
+// gzipInput reads a gzip stream, its errors turned by src.cut.
+type gzipInput struct {
+	zr  *gzip.Reader
+	src *errorNoter
+}
+
+func (g *gzipInput) Read(p []byte) (int, error) {
+	n, err := g.zr.Read(p)
+	return n, g.src.cut(err)
 }
 
 // skipSpace reads past white space. first is the next byte, left unread; ok is false at the end of the input.
@@ -525,6 +573,9 @@ func isReadError(err error) bool {
 // finish turns what a parser counted into its result. Errors never carry input content: a read error comes from
 // the reader, and the other message holds only the preset name and a count.
 func finish(preset string, read, skipped int64, err error) (ParseResult, error) {
+	if errors.Is(err, errInputCut) {
+		skipped, err = skipped+1, nil
+	}
 	res := ParseResult{Skipped: skipped}
 	if err != nil {
 		return res, fmt.Errorf("reading the input: %w", err)

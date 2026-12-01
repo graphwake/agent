@@ -6,6 +6,7 @@ package usage
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 
 	"github.com/graphwake/agent/internal/ingest"
 )
@@ -27,6 +28,12 @@ type Record struct {
 	Service string // Graphwake service name given by the input itself (generic preset); "" otherwise
 	Count   int64  // >= 1
 	Day     string // "2006-01-02" (UTC)
+	// ClientAddr is the client's network address, when the input has one. It only feeds the --caller-map prefix
+	// rows: it is never aggregated, sent or printed.
+	ClientAddr netip.Addr
+	// CallerKey is a value only the --caller-map's exact rows are tried against, such as an API key id or a client
+	// id. It is never the caller itself: with no hit it has no effect. It is never aggregated, sent or printed.
+	CallerKey string
 }
 
 // Templates is the answer of GET /api/ingest/usage/templates: the source, its limits and mappings, and the endpoint
