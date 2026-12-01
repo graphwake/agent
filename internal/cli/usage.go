@@ -344,11 +344,13 @@ func buildSummary(ctx context.Context, r *report.Reporter, cfg usageConfig, pres
 		r.Warn("usage not sent: the input could not be read")
 		return s, false
 	}
+	if records == 0 && s.outbound > 0 { // also when some lines could not be read
+		r.Warn("usage not sent: the input held only outbound sidecar lines; collect the inbound (server) sidecar log " +
+			"(see graphwake usage query --source envoy --mesh istio)")
+		return s, false
+	}
 	if records == 0 && s.skipped == 0 {
-		if s.outbound > 0 {
-			r.Warn("usage not sent: the input held only outbound sidecar lines; collect the inbound (server) sidecar log " +
-				"(see graphwake usage query --source envoy --mesh istio)")
-		} else if content.seen {
+		if content.seen {
 			r.Warn("usage not sent: the input held no requests")
 		} else if cfg.Input != "" {
 			r.Warn("usage not sent: the input file is empty")

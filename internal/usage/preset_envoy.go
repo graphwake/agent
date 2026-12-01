@@ -46,7 +46,9 @@ meshConfig:
           path: "%REQ(X-ENVOY-ORIGINAL-PATH?:PATH)%"
           upstream_cluster: "%UPSTREAM_CLUSTER_RAW%"
           downstream_peer_uri_san: "%DOWNSTREAM_PEER_URI_SAN%"
-# ... and turn it on for the server side only, so that a call is logged once:
+# Do not set omitEmptyValues: a line without downstream_peer_uri_san is not read.
+# ... and turn it on for the server side only, so that a call is logged once (or add this
+# accessLogging entry to your existing mesh-wide Telemetry resource):
 ---
 apiVersion: telemetry.istio.io/v1
 kind: Telemetry
@@ -65,7 +67,9 @@ spec:
 # A line whose upstream_cluster is outbound (outbound|..., PassthroughCluster,
 # BlackHoleCluster) is left out and counted, so a client-side log never counts twice.
 # Export the sidecar logs of the last 7 days, for example:
-#   kubectl logs -n <namespace> -l app=<app> -c istio-proxy --since=168h > istio-usage.jsonl
+#   kubectl logs -n <namespace> -l app=<app> -c istio-proxy --since=168h --tail=-1 > istio-usage.jsonl
+# (--tail=-1: with -l kubectl keeps only 10 lines per pod otherwise; for more than 5
+# pods add --max-log-requests=<number of pods>.)
 # Lines that are not access log lines are skipped and counted.
 `
 
@@ -117,15 +121,17 @@ func parseEnvoy(r io.Reader, opts ParseOptions, emit func(Record)) (ParseResult,
 		}
 		return true
 	})
-	res, err := finish("envoy", read, skipped, err)
+	// An input of outbound lines only is no input the preset cannot read: the CLI says which log to collect.
+	res, err := finish("envoy", read+outbound, skipped, err)
 	res.Outbound = outbound
 	return res, err
 }
 
 // envoyRecord reads one line. Envoy writes null (v1.39) or "-" (its documented mark) for an operator without a
-// value; both are no value. The query string of the path is dropped (tableRecord). With istio, a line whose
-// upstream cluster is outbound is reported (outbound) and not read further, and the caller is the SPIFFE id
-// reduced to <namespace>/<service account>: the default member names no caller unless it holds such an id, and a
+// value; both are no value. The query string of the path is dropped (tableRecord). With istio and the default
+// caller member, a line without that member is not read (see below). With istio, a line whose upstream cluster is
+// outbound is reported (outbound) and not read further, and the caller is the SPIFFE id reduced to
+// <namespace>/<service account>: the default member names no caller unless it holds such an id, and a
 // --caller-field member holding a SPIFFE id is reduced in the same way. The raw URI is never the caller.
 func envoyRecord(line []byte, fields envoyFields, istio, defaultCaller bool) (rec Record, outbound, ok bool) {
 	o, ok := decodeObject(line)
@@ -148,6 +154,11 @@ func envoyRecord(line []byte, fields envoyFields, istio, defaultCaller bool) (re
 	if f.bad {
 		return Record{}, false, false
 	}
+	// Istio's own default JSON log (written next to the Graphwake provider's) has no peer member: such a line is
+	// not one of ours, and reading it would count the call a second time, without a caller.
+	if istio && defaultCaller && !o.has(fields.caller) {
+		return Record{}, false, false
+	}
 	if istio {
 		if isOutboundCluster(cluster) {
 			return Record{}, true, true
@@ -160,6 +171,16 @@ func envoyRecord(line []byte, fields envoyFields, istio, defaultCaller bool) (re
 	}
 	rec, ok = tableRecord(r, "", day)
 	return rec, false, ok
+}
+
+// has reports whether the object has a member of that name, compared ignoring case as get looks members up.
+func (o jsonObject) has(name string) bool {
+	for k := range o {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // isOutboundCluster reports whether an Istio sidecar line was written for the client side of a call: its upstream

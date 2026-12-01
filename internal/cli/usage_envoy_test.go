@@ -85,6 +85,15 @@ func TestIstio_SendsNamespaceAndServiceAccountOnly(t *testing.T) {
 		"sidecar log (see graphwake usage query --source envoy --mesh istio)" || len(b.usagePosts) != 0 {
 		t.Fatalf("out = %q, %d posts", out, len(b.usagePosts))
 	}
+
+	// Only outbound lines and a few that cannot be read: still the outbound hint, not "could not be read".
+	b = newBackend(t)
+	out = b.usageRun(t, run{args: []string{"--source", "envoy", "--mesh", "istio", "--service", "orders", "--input",
+		writeInput(t, "not a line\n"+istioEntry("outbound|8080||catalog.shop.svc.cluster.local", "/orders/12", `null`)+"[error] x\n")}}, false)
+	if out != "WARNING graphwake: usage not sent: the input held only outbound sidecar lines; collect the inbound (server) "+
+		"sidecar log (see graphwake usage query --source envoy --mesh istio)" || len(b.usagePosts) != 0 {
+		t.Fatalf("outbound and unreadable: out = %q, %d posts", out, len(b.usagePosts))
+	}
 }
 
 // --mesh (or GRAPHWAKE_MESH) is for the envoy preset only and takes only "istio". Anything else is a warning, exit

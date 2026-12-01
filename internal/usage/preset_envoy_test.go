@@ -172,8 +172,29 @@ func TestIstio_EmptySANIsUnnamed(t *testing.T) {
 			t.Errorf("san %s: record %+v, ok %v", san, r, ok)
 		}
 	}
-	if r, ok := envoyOne(t, strings.Replace(line(`null`), `,"downstream_peer_uri_san":null`, "", 1), istio); !ok || r.Caller != "" {
-		t.Errorf("no SAN member: %+v, %v", r, ok)
+	// A line without the member is not a line of the Graphwake provider (Istio's own default JSON log, written next
+	// to it): it is skipped and counted, never a request. With --caller-field the member is not needed.
+	noMember := strings.Replace(line(`null`), `,"downstream_peer_uri_san":null`, "", 1)
+	if _, ok := envoyOne(t, noMember, istio); ok {
+		t.Errorf("no SAN member: line read")
+	}
+	if r, ok := envoyOne(t, noMember, ParseOptions{Mesh: "istio", CallerField: "path"}); !ok || r.Caller == "" {
+		t.Errorf("no SAN member with --caller-field: %+v, %v", r, ok)
+	}
+}
+
+// Istio's default JSON access log and the Graphwake provider can both be on: the same call is then logged twice, once
+// in each format. Only the Graphwake line counts, so the call is one request.
+func TestIstio_DefaultFormatLineNotCounted(t *testing.T) {
+	// Istio's default JSON keys (istio.io "Envoy Access Logs"), as the inbound sidecar writes them.
+	def := `{"start_time":"2026-12-01T09:01:13.941Z","method":"GET","path":"/orders/9","protocol":"HTTP/1.1","response_code":200,` +
+		`"response_flags":"-","bytes_received":0,"bytes_sent":2,"duration":1,"authority":"orders.shop.svc.cluster.local:8080",` +
+		`"upstream_cluster":"inbound|8080||","downstream_remote_address":"192.0.2.10:40000","route_name":"default"}`
+	gw := `{"authority":"orders.shop.svc.cluster.local:8080","downstream_peer_uri_san":"spiffe://cluster.local/ns/shop/sa/checkout",` +
+		`"method":"GET","path":"/orders/9","start_time":"2026-12-01T09:01:13.941Z","upstream_cluster":"inbound|8080||"}`
+	got, res, err := parseResult(t, "envoy", def+"\n"+gw+"\n", istio)
+	if err != nil || len(got) != 1 || got[0].Caller != "shop/checkout" || res.Skipped != 1 || res.Outbound != 0 {
+		t.Errorf("records %s, skipped %d, outbound %d, err %v", dump(got), res.Skipped, res.Outbound, err)
 	}
 }
 
@@ -248,7 +269,8 @@ func TestEnvoy_MeshQueries(t *testing.T) {
 			t.Errorf("envoy query lacks %s", want)
 		}
 	}
-	for _, want := range []string{"downstream_peer_uri_san: \"%DOWNSTREAM_PEER_URI_SAN%\"", "upstream_cluster: \"%UPSTREAM_CLUSTER_RAW%\"", "mode: SERVER", "envoyFileAccessLog", "kind: Telemetry"} {
+	for _, want := range []string{"downstream_peer_uri_san: \"%DOWNSTREAM_PEER_URI_SAN%\"", "upstream_cluster: \"%UPSTREAM_CLUSTER_RAW%\"", "mode: SERVER", "envoyFileAccessLog", "kind: Telemetry",
+		"kubectl logs -n <namespace> -l app=<app> -c istio-proxy --since=168h --tail=-1", "--max-log-requests", "omitEmptyValues", "existing mesh-wide Telemetry resource"} {
 		if !strings.Contains(p.MeshQueries["istio"], want) {
 			t.Errorf("istio query lacks %s", want)
 		}

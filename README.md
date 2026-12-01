@@ -646,7 +646,9 @@ makes no network call. Source names ignore letter case.
   (server) side counts, so a call logged by both sidecars counts once: a line whose `upstream_cluster` is outbound
   (`outbound|...`, `PassthroughCluster`, `BlackHoleCluster`) is left out and counted on its own line. Istio's cluster
   names are generated and may change between Istio releases; the printed `Telemetry` resource (`mode: SERVER`)
-  keeps the client side out of the log in the first place.
+  keeps the client side out of the log in the first place. With `--mesh istio` and no `--caller-field`, a line
+  without a `downstream_peer_uri_san` member (Istio's own default JSON log, if it is on as well) is skipped and
+  counted, so a call is not counted twice; do not set `omitEmptyValues` on the provider.
 - In `generic`, `service` is the Graphwake service name and `path` is a concrete path or a template such as
   `/orders/{id}`.
 - In every preset, the query string of the request path is dropped before the path is matched.
@@ -855,7 +857,7 @@ configuration). The usage key is never printed. Warnings use the CI's warning fo
 | warning `usage not sent: no input (give --input or pipe a file)` | No `--input` and nothing piped in. |
 | warning `usage not sent: the input could not be read` | Not one line the preset can read (for `generic` CSV also: no header line with the required columns), or a read error. |
 | warning `usage not sent: the input held no requests` | The input was read but held no request. |
-| warning `usage not sent: the input held only outbound sidecar lines; collect the inbound (server) sidecar log (see graphwake usage query --source envoy --mesh istio)` | `--mesh istio` and every line was a client-side sidecar line. |
+| warning `usage not sent: the input held only outbound sidecar lines; collect the inbound (server) sidecar log (see graphwake usage query --source envoy --mesh istio)` | `--mesh istio` and every line that could be read was a client-side sidecar line. |
 | warning `usage not sent: --mesh works only with --source envoy` | `--mesh` or `GRAPHWAKE_MESH` with another source. `graphwake usage query` prints the same line without `usage not sent: `. |
 | warning `usage not sent: --mesh takes only "istio"` | Another `--mesh` value; the value is not repeated. |
 | warning `usage not sent: the export was incomplete (the tool reported a timeout or a warning) and held no requests` | An incomplete export without a single request. |
