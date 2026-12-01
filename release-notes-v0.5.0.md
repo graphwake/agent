@@ -4,12 +4,12 @@ Four more Usage Discovery sources: Amazon API Gateway, AWS Application Load Bala
 
 Optional. Without `graphwake usage`, Graphwake still needs only your spec, and `upload` is unchanged in this release.
 
-What the usage step sends is the same as before: the caller name, the endpoint as a path template, the call count and the last-seen day. No body, header, query string or IP address is sent. `--dry-run` prints the exact body first. Every error still exits 0.
+What the usage step sends is the same as before: the caller name, the endpoint as a path template, the call count and the last-seen day. Other than the one value you choose as the caller name, nothing from a request is sent: no body, header, query string or IP address. `--dry-run` prints the exact body first. Every error still exits 0.
 
 ### Highlights
 
 - **`apigateway`** (also `api-gateway`, `apigw`): Amazon API Gateway access logs from CloudWatch Logs, for REST APIs and HTTP APIs, written in the printed format. The logged route is the template. A `$default` route or a greedy `{proxy+}` route has no template, so it counts as matching no endpoint. The caller is the Lambda authorizer's principal or context key. An API key id or a JWT `client_id` is only looked up in `--caller-map` and is never sent.
-- **`alb`** (also `aws-alb`, `elb`): the access log files an Application Load Balancer writes to S3, read as they are (`.log.gz`). The caller is chosen in this order:
+- **`alb`** (also `aws-alb`, `elb`): the access log files an AWS Application Load Balancer writes to S3, read as they are (`.log.gz`). The caller is chosen in this order:
   1. a `--caller-map` CIDR row that holds the client address;
   2. the user agent's first product, without its version (`checkout-service/2.4.1` gives `checkout-service`).
 
@@ -21,10 +21,10 @@ What the usage step sends is the same as before: the caller name, the endpoint a
   - The sidecars need the printed provider, because Istio's default JSON log has no caller. Do not set `omitEmptyValues` on it.
 - **`traefik`**: a Traefik access log written as JSON with the `X-Client-Id` header kept (`accessLog.format=json`, `accessLog.fields.headers.names.X-Client-Id=keep`). Traefik writes the header as `request_X-Client-Id`, and that member is the caller.
   - The basic auth user (`ClientUsername`; also the forward auth user when the middleware's `headerField` is set) is read only with `--caller-field ClientUsername`, because it may name a person.
-  - The client address (`ClientHost`) is never sent. It only finds a name through `--caller-map`.
+  - The client address (`ClientHost`) is never sent. Only for a request without an `X-Client-Id` value, a `--caller-map` CIDR row can name it; a request the header names keeps that name.
 - **`--caller-map <file>`** (`GRAPHWAKE_CALLER_MAP`), for every source: a CSV file of `match,name` rows.
   - `match` is an exact value or an address or CIDR prefix such as `10.2.0.0/16`. Exact rows compare the whole value, letter case included.
-  - An exact row wins (the API key id or client id first, then the caller value), then the longest prefix. For `alb` the prefix on the client address comes first.
+  - An exact row wins (the API key id or client id first, then the caller value), then the longest prefix that holds the client address (`alb`; `traefik` when the request has no `X-Client-Id`). For `alb` the prefix on the client address comes first.
   - A mapped name still goes through the withholding rules. An address no row matches is withheld as before.
   - A row that cannot be used stops the run before the input is read. Nothing is sent, the warning names the row number only, and the exit code is 0.
   - `--dry-run` adds `Mapped by caller map: N` and `Left unnamed: N`.
@@ -33,8 +33,8 @@ What the usage step sends is the same as before: the caller name, the endpoint a
 ### Never sent
 
 The `--caller-map` file and its rows are never sent. Neither are the values it maps:
-- IP addresses (the ALB client address, Traefik's `ClientHost`);
-- API key ids and JWT client ids (API Gateway);
+- IP addresses (the `alb` client address, the `traefik` `ClientHost`);
+- API key ids and JWT client ids (`apigateway`);
 - raw user agents;
 - the SPIFFE trust domain of an Istio caller.
 

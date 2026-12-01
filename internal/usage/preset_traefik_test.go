@@ -41,10 +41,10 @@ func TestTraefik_KeptHeaderIsCaller(t *testing.T) {
 	got := parseFixture(t, "traefik", "traefik-access.jsonl", ParseOptions{})
 	addr := func(s string) netip.Addr { return netip.MustParseAddr(s) }
 	want := []Record{
-		{Caller: "checkout-web", Kind: "client", Method: "GET", Host: "api.example.com", Path: "/orders/8812", Count: 1, Day: "2026-12-01", ClientAddr: addr("192.0.2.10")},
-		{Caller: "billing-batch", Kind: "client", Method: "POST", Host: "api.example.com", Path: "/orders", Count: 1, Day: "2026-12-01", ClientAddr: addr("192.0.2.10")},
+		{Caller: "checkout-web", Kind: "client", Method: "GET", Host: "api.example.com", Path: "/orders/8812", Count: 1, Day: "2026-12-01"},
+		{Caller: "billing-batch", Kind: "client", Method: "POST", Host: "api.example.com", Path: "/orders", Count: 1, Day: "2026-12-01"},
 		{Kind: "client", Method: "GET", Host: "api.example.com", Path: "/orders/8813", Count: 1, Day: "2026-12-01", ClientAddr: addr("198.51.100.7")},
-		{Caller: "inventory-sync", Kind: "client", Method: "DELETE", Host: "api.example.com", Path: "/orders/8814", Count: 1, Day: "2026-12-01", ClientAddr: addr("192.0.2.11")},
+		{Caller: "inventory-sync", Kind: "client", Method: "DELETE", Host: "api.example.com", Path: "/orders/8814", Count: 1, Day: "2026-12-01"},
 		{Kind: "client", Method: "GET", Host: "api.example.com", Path: "/admin/reports", Count: 1, Day: "2026-12-01", ClientAddr: addr("203.0.113.5")},
 		{Kind: "client", Method: "GET", Host: "api.example.com", Path: "/orders/8815", Count: 1, Day: "2026-12-01", ClientAddr: addr("198.51.100.7")},
 	}
@@ -113,18 +113,23 @@ func TestTraefik_ClientUsernameOnlyByCallerField(t *testing.T) {
 }
 
 func TestTraefik_ClientHostOnlyThroughMap(t *testing.T) {
-	// ClientHost is only the record's map-only address; it is never the caller, and the raw address in ClientAddr
-	// (with its port) is not read at all.
-	for _, clientID := range []string{"", `"checkout-web"`} {
+	// ClientHost is only the record's map-only address, and only for a request whose X-Client-Id header names no
+	// caller: a header that names one is never renamed by an address row (Traefik often sits behind a NAT or a load
+	// balancer, where one address range holds every caller). The address is never the caller, and the raw address in
+	// ClientAddr (with its port) is not read at all. The lookup order itself is the CLI's (TestTraefik_FixtureThroughCLI).
+	for clientID, want := range map[string]bool{"": true, `"-"`: true, `""`: true, `"checkout-web"`: false} {
 		r, ok := traefikOne(t, traefikLine("192.0.2.10", "GET", "api.example.com", "/orders/1", clientID, `"-"`), ParseOptions{})
-		if !ok || r.ClientAddr != netip.MustParseAddr("192.0.2.10") || strings.Contains(r.Caller, "192.0.2.10") {
-			t.Errorf("X-Client-Id %s: record %+v, ok %v", clientID, r, ok)
+		if !ok || r.ClientAddr.IsValid() != want || strings.Contains(r.Caller, "192.0.2.10") {
+			t.Errorf("X-Client-Id %s: record %+v, ok %v, want an address %v", clientID, r, ok, want)
+		}
+		if want && r.ClientAddr != netip.MustParseAddr("192.0.2.10") {
+			t.Errorf("X-Client-Id %s: address %v", clientID, r.ClientAddr)
 		}
 	}
 	// No address, or one that is not an address: no ClientAddr, and the line still counts.
 	for _, host := range []string{"-", "", "not-an-address"} {
-		r, ok := traefikOne(t, traefikLine(host, "GET", "api.example.com", "/orders/1", `"checkout-web"`, `"-"`), ParseOptions{})
-		if !ok || r.ClientAddr.IsValid() || r.Caller != "checkout-web" {
+		r, ok := traefikOne(t, traefikLine(host, "GET", "api.example.com", "/orders/1", "", `"-"`), ParseOptions{})
+		if !ok || r.ClientAddr.IsValid() || r.Caller != "" {
 			t.Errorf("ClientHost %q: record %+v, ok %v", host, r, ok)
 		}
 	}
@@ -135,41 +140,16 @@ func TestTraefik_ClientHostOnlyThroughMap(t *testing.T) {
 			t.Errorf("ClientHost %q: record %+v, ok %v", host, r, ok)
 		}
 	}
-
-	// With a map: an exact row on the X-Client-Id value wins, then the longest prefix that holds the address; the
-	// address alone names nobody.
-	m, err := LoadCallerMap(strings.NewReader("match,name\ncheckout-web,checkout\n192.0.2.0/24,billing-batch\n"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, c := range []struct {
-		host, clientID, want string
-		mapped               bool
-	}{
-		{"192.0.2.10", `"checkout-web"`, "checkout", true},        // the exact row beats the prefix
-		{"192.0.2.10", "", "billing-batch", true},                 // no header: the prefix
-		{"192.0.2.10", `"inventory-sync"`, "billing-batch", true}, // a header no exact row names: the prefix still wins
-		{"198.51.100.7", "", "", false},                           // no row: no caller
-		{"198.51.100.7", `"inventory-sync"`, "inventory-sync", false},
-	} {
-		r, _ := traefikOne(t, traefikLine(c.host, "GET", "api.example.com", "/orders/1", c.clientID, `"-"`), ParseOptions{})
-		name, ok := m.KeyName(r.CallerKey)
-		if !ok {
-			name, ok = m.Name(r.Caller, r.ClientAddr)
-		}
-		if !ok {
-			name = r.Caller
-		}
-		if name != c.want || ok != c.mapped {
-			t.Errorf("%s %s: caller %q (mapped %v), want %q (%v)", c.host, c.clientID, name, ok, c.want, c.mapped)
-		}
+	// --caller-field ClientUsername without a user: no caller, so the address is the fallback.
+	if r, _ := traefikOne(t, traefikLine("192.0.2.10", "GET", "api.example.com", "/orders/1", `"checkout-web"`, `"-"`), ParseOptions{CallerField: "ClientUsername"}); r.ClientAddr != netip.MustParseAddr("192.0.2.10") {
+		t.Errorf("--caller-field ClientUsername, no user: record %+v", r)
 	}
 
 	// --caller-field pointed at the address members: the address is the caller value, which the guard withholds
 	// unless a row of the map names it.
 	for _, field := range []string{"ClientHost", "ClientAddr"} {
 		r, ok := traefikOne(t, traefikLine("192.0.2.10", "GET", "api.example.com", "/orders/1", `"checkout-web"`, `"-"`), ParseOptions{CallerField: field})
-		if !ok || !LooksPersonal(r.Caller) {
+		if !ok || !LooksPersonal(r.Caller) || r.ClientAddr.IsValid() {
 			t.Errorf("--caller-field %s: record %+v, ok %v: the address is not withheld", field, r, ok)
 		}
 	}

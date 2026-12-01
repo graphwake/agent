@@ -22,9 +22,9 @@ accessLog:
 # The caller is the kept X-Client-Id request header (written as request_X-Client-Id); a
 # request without it has no caller name. The basic auth user (ClientUsername; also the
 # forward auth user when its headerField is set) may be a person, so it is read only with
-# --caller-field ClientUsername. The client address (ClientHost) is never sent: it only
-# finds a name in a --caller-map file of CIDR rows, and such a row names the request even
-# when it has a header (an exact row on the header value wins). The query string of
+# --caller-field ClientUsername. The client address (ClientHost) is never sent: for a
+# request without the header it can find a name in a --caller-map file of CIDR rows; a
+# request the header names is never renamed by such a row. The query string of
 # RequestPath is dropped before matching.
 # Send the file, for example:
 #   graphwake usage --source traefik --input /var/log/traefik/access.log
@@ -66,7 +66,9 @@ func parseTraefik(r io.Reader, opts ParseOptions, emit func(Record)) (ParseResul
 // traefikRecord reads one line. RequestPath carries the query string, which tableRecord drops; RequestHost has no
 // port. RequestCount is Traefik's running request number, not a count: every line is one request. Traefik writes "-"
 // for a value it does not have (ClientUsername without a user); "-" and "" are no value. ClientHost is only the
-// record's map-only ClientAddr, never its caller.
+// record's map-only ClientAddr, never its caller, and only when the caller field names no caller: the header is the
+// caller and the address a fallback, so an address row never renames a caller the header named (Traefik often sits
+// behind a NAT or a load balancer, where one address range holds every caller).
 func traefikRecord(line []byte, callerField string) (Record, bool) {
 	o, ok := decodeObject(line)
 	if !ok {
@@ -74,14 +76,15 @@ func traefikRecord(line []byte, callerField string) (Record, bool) {
 	}
 	f := rowFields{get: o.get}
 	r := Record{
-		Caller: noDash(f.field(callerField)),
+		Caller: strings.TrimSpace(noDash(f.field(callerField))),
 		Kind:   "client",
 		Method: noDash(f.field("RequestMethod")),
 		Host:   noDash(f.field("RequestHost")),
 		Path:   f.field("RequestPath"),
 	}
 	day := f.field("StartUTC")
-	if addr, err := netip.ParseAddr(strings.TrimSpace(noDash(f.field("ClientHost")))); err == nil {
+	host := noDash(f.field("ClientHost"))
+	if addr, err := netip.ParseAddr(host); err == nil && r.Caller == "" {
 		r.ClientAddr = addr.Unmap()
 	}
 	if f.bad {

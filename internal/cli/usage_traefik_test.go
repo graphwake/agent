@@ -33,12 +33,12 @@ func TestTraefik_FixtureThroughCLI(t *testing.T) {
 		t.Fatalf("rows %v", mapped)
 	}
 
-	// A prefix row that holds the address renames a request whose X-Client-Id named a caller (line 1: checkout-web
-	// from 192.0.2.10), unless an exact row names that header value.
+	// A prefix row never renames a request whose X-Client-Id named a caller (lines 1 and 2: checkout-web and
+	// billing-batch from 192.0.2.10); an exact row on the header value does.
 	b = newBackend(t)
 	b.usageRun(t, run{args: []string{"--source", "traefik", "--service", "orders", "--input", input,
 		"--caller-map", writeCallerMap(t, "192.0.2.0/24,edge-clients\n")}}, false)
-	if _, rows := albRows(t, b); len(rows) != 1 || rows["edge-clients"] != 1 {
+	if _, rows := albRows(t, b); len(rows) != 1 || rows["checkout-web"] != 1 {
 		t.Fatalf("prefix over header: rows %v", rows)
 	}
 	b = newBackend(t)
