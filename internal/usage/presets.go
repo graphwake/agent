@@ -27,7 +27,7 @@ type Preset struct {
 	// the CSV header and one example line.
 	Query string
 	// AddressFirst: the caller map's CIDR rows, tried against the record's ClientAddr, come before its exact rows
-	// tried against the caller (alb: the client address beats the user agent). The map-only key is still first.
+	// tried against the map-only key and the caller (alb: the client address beats the user agent).
 	AddressFirst bool
 }
 

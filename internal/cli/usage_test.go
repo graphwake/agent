@@ -906,12 +906,14 @@ func TestMapCaller_order(t *testing.T) {
 			t.Errorf("%+v: caller %q mapped %v, want %q %v", c.rec, rec.Caller, mapped, c.want, c.wantMapped)
 		}
 	}
-	// addressFirst (alb): the key, then the client address, then the caller.
+	// addressFirst (alb): the client address, then the key, then the caller.
 	for _, c := range []struct {
 		rec  usage.Record
 		want string
 	}{
-		{usage.Record{CallerKey: "key-1", Caller: "name-1", ClientAddr: addr}, "by-key"},
+		{usage.Record{CallerKey: "key-1", Caller: "name-1", ClientAddr: addr}, "by-addr"},
+		{usage.Record{CallerKey: "key-1", Caller: "name-1", ClientAddr: netip.MustParseAddr("172.16.0.1")}, "by-key"},
+		{usage.Record{CallerKey: "key-1"}, "by-key"},
 		{usage.Record{Caller: "name-1", ClientAddr: addr}, "by-addr"},
 		{usage.Record{Caller: "name-1", ClientAddr: netip.MustParseAddr("172.16.0.1")}, "by-name"},
 		{usage.Record{Caller: "name-1"}, "by-name"},

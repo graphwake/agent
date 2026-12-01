@@ -377,13 +377,17 @@ func loadCallerMap(path string) (m *usage.CallerMap, problem string) {
 
 // mapCaller names rec's caller from the map: its map-only key against the exact rows first, then its caller against
 // the exact rows, then the longest prefix holding its client address (or its caller, when that is an address). With
-// addressFirst (a preset whose caller value is only a fallback for the address, alb) the prefix rows on the client
-// address come right after the key. A hit replaces rec.Caller, which then still goes through the withholding guard;
-// without one rec is left as it is, and its key is never the caller. mapped reports a hit.
+// addressFirst (alb, where the client address beats the user agent) the prefix rows on the client address come
+// first, then the key, then the caller. A hit replaces rec.Caller, which then still goes through the withholding
+// guard; without one rec is left as it is, and its key is never the caller. mapped reports a hit.
 func mapCaller(m *usage.CallerMap, rec *usage.Record, addressFirst bool) (mapped bool) {
-	name, ok := m.KeyName(rec.CallerKey)
-	if !ok && addressFirst {
+	var name string
+	var ok bool
+	if addressFirst {
 		name, ok = m.AddrName(rec.ClientAddr)
+	}
+	if !ok {
+		name, ok = m.KeyName(rec.CallerKey)
 	}
 	if !ok {
 		name, ok = m.Name(rec.Caller, rec.ClientAddr)

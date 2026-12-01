@@ -53,13 +53,13 @@ func TestALB_ParsesRequestAndDropsQuery(t *testing.T) {
 	got := parseFixture(t, "alb", "alb-access.log.gz", ParseOptions{})
 	addr := func(s string) netip.Addr { return netip.MustParseAddr(s) }
 	want := []Record{
-		{Kind: "client", Method: "GET", Host: "www.example.com", Path: "/", Count: 1, Day: "2018-07-02", ClientAddr: addr("192.0.2.39")},
-		{Kind: "client", Method: "GET", Host: "www.example.com", Path: "/", Count: 1, Day: "2018-07-02", ClientAddr: addr("192.0.2.39")},
-		{Kind: "client", Method: "GET", Host: "198.51.100.105", Path: "/", Count: 1, Day: "2018-07-02", ClientAddr: addr("192.0.2.252")},
+		{Kind: "client", Method: "GET", Host: "www.example.com", Path: "/", Count: 1, Day: "2018-07-02", ClientAddr: addr("192.0.2.39"), CallerKey: "curl"},
+		{Kind: "client", Method: "GET", Host: "www.example.com", Path: "/", Count: 1, Day: "2018-07-02", ClientAddr: addr("192.0.2.39"), CallerKey: "curl"},
+		{Kind: "client", Method: "GET", Host: "198.51.100.105", Path: "/", Count: 1, Day: "2018-07-02", ClientAddr: addr("192.0.2.252"), CallerKey: "curl"},
 		{Kind: "client", Method: "GET", Host: "198.51.100.30", Path: "/", Count: 1, Day: "2018-07-02", ClientAddr: addr("192.0.2.140")},
 		{Kind: "client", Method: "GET", Host: "198.51.100.30", Path: "/", Count: 1, Day: "2018-07-02", ClientAddr: addr("192.0.2.140")},
-		{Kind: "client", Method: "GET", Host: "www.example.com", Path: "/", Count: 1, Day: "2018-11-30", ClientAddr: addr("192.0.2.39")},
-		{Kind: "client", Method: "GET", Host: "www.example.com", Path: "/", Count: 1, Day: "2018-11-30", ClientAddr: addr("192.0.2.39")},
+		{Kind: "client", Method: "GET", Host: "www.example.com", Path: "/", Count: 1, Day: "2018-11-30", ClientAddr: addr("192.0.2.39"), CallerKey: "curl"},
+		{Kind: "client", Method: "GET", Host: "www.example.com", Path: "/", Count: 1, Day: "2018-11-30", ClientAddr: addr("192.0.2.39"), CallerKey: "curl"},
 	}
 	assertRecords(t, got, want)
 
@@ -139,9 +139,11 @@ func TestALB_UserAgentProductWithoutVersion(t *testing.T) {
 		"JavaService/1.0":                         "JavaService", // not the generic "Java"
 		"curlish/1.0":                             "curlish",
 		"aws-sdkx/1.0":                            "aws-sdkx", // only "aws-sdk-" is a prefix
+		"grpcurl/1.8":                             "grpcurl",  // only "grpc-" is a prefix
+		"Amazonia-sync/2":                         "Amazonia-sync",
 	} {
-		if got := albCaller(t, ua); got != want {
-			t.Errorf("user agent %q: caller %q, want %q", ua, got, want)
+		if r, _ := albOne(t, albLine("192.0.2.10:2817", albGet, ua)); r.Caller != want || r.CallerKey != "" {
+			t.Errorf("user agent %q: caller %q, key %q; want %q, no key", ua, r.Caller, r.CallerKey, want)
 		}
 	}
 	for ua, want := range map[string]string{
@@ -194,6 +196,14 @@ func TestALB_GenericLibraryIsUnnamed(t *testing.T) {
 		"aws-sdk-*":         {"aws-sdk-go/1.48.0 (go1.21.4; linux; amd64)", "aws-sdk-java/2.21.0 Linux/5.10", "aws-sdk-js/3.454.0", "AWS-SDK-RUST/1.0"},
 		"Boto3":             {"Boto3/1.33.1 md/Botocore#1.33.1 ua/2.0 os/linux#5.10", "boto3/1.26.0"},
 		"Botocore":          {"Botocore/1.33.1 ua/2.0", "botocore/1.29.0"},
+		"Amazon":            {"Amazon CloudFront"},
+		"Python-urllib":     {"Python-urllib/3.11"},
+		"grpc-*":            {"grpc-go/1.59.0", "grpc-java-netty/1.60.0", "GRPC-node-js/1.9.0"},
+		"Ruby":              {"Ruby"},
+		"Faraday":           {"Faraday v2.7.11"},
+		"GuzzleHttp":        {"GuzzleHttp/7"},
+		"Dart":              {"Dart/3.1 (dart:io)"},
+		"Dalvik":            {"Dalvik/2.1.0 (Linux; U; Android 14; Pixel 8 Build/UD1A.230803.041)"},
 	}
 	// Every entry of the list has a case, and no case is missing from the list.
 	if len(cases) != len(genericUserAgents) {
@@ -205,8 +215,11 @@ func TestALB_GenericLibraryIsUnnamed(t *testing.T) {
 			t.Errorf("no case for list entry %q", entry)
 		}
 		for _, ua := range uas {
-			if got := albCaller(t, ua); got != "" {
-				t.Errorf("%s: user agent %q gives caller %q, want unnamed", entry, ua, got)
+			// Unnamed, and the product, as the log writes it, is only the map-only key an exact row can name.
+			r, ok := albOne(t, albLine("192.0.2.10:2817", albGet, ua))
+			product, _ := uaProduct(ua)
+			if !ok || r.Caller != "" || r.CallerKey != product || product == "" {
+				t.Errorf("%s: user agent %q gives caller %q, key %q, ok %v; want unnamed, key %q", entry, ua, r.Caller, r.CallerKey, ok, product)
 			}
 		}
 	}

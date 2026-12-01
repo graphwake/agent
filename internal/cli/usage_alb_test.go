@@ -128,3 +128,38 @@ func TestALB_GzipInputThroughCLI(t *testing.T) {
 		t.Fatalf("%d posts", len(b.usagePosts))
 	}
 }
+
+// An exact caller-map row on a generic product, as the log writes it, names that product's requests outside every
+// CIDR row; a CIDR row still wins inside its range; without a row the requests stay unnamed. Neither the row's
+// match nor the product is ever in the body or the dry run.
+func TestALB_ExactRowNamesGenericProduct(t *testing.T) {
+	input := albEntry("172.16.0.9:40000", albOrder, "okhttp/4.12.0") + // outside every CIDR: the exact row
+		albEntry("10.1.2.3:40000", albOrder, "okhttp/4.12.0") + // inside the CIDR: the CIDR row
+		albEntry("172.16.0.9:40000", albOrder, "OkHttp/3.14.9") + // the row is "okhttp": letter case differs, unnamed
+		albEntry("172.16.0.9:40000", albOrder, "curl/8.4.0") // no row: unnamed
+	callerMap := "match,name\nokhttp,payments-android\n10.1.0.0/16,billing-batch\n"
+
+	b := newBackend(t)
+	b.usageRun(t, run{args: []string{"--source", "alb", "--service", "orders", "--input", writeInput(t, input),
+		"--caller-map", writeCallerMap(t, callerMap)}}, false)
+	snap, rows := albRows(t, b)
+	if len(rows) != 2 || rows["payments-android"] != 1 || rows["billing-batch"] != 1 || snap.AnonymousRequests != 2 {
+		t.Fatalf("snapshot %+v", snap)
+	}
+	dry := b.usageRun(t, run{args: []string{"--source", "alb", "--service", "orders", "--input", writeInput(t, input),
+		"--caller-map", writeCallerMap(t, callerMap), "--dry-run"}}, true)
+	for _, text := range []string{string(b.usagePosts[0].Body), dry} {
+		for _, never := range []string{"okhttp", "OkHttp", "curl", "10.1.0.0/16"} {
+			if strings.Contains(text, never) {
+				t.Errorf("%q leaked into %s", never, text)
+			}
+		}
+	}
+
+	// Without a map every generic product stays unnamed and nothing is sent.
+	b = newBackend(t)
+	dry = b.usageRun(t, run{args: []string{"--source", "alb", "--service", "orders", "--input", writeInput(t, input), "--dry-run"}}, true)
+	if !strings.Contains(dry, `"anonymousRequests":4`) || strings.Contains(dry, "okhttp") || strings.Contains(dry, "curl") {
+		t.Fatalf("dry run =\n%s", dry)
+	}
+}

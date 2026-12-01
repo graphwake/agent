@@ -23,7 +23,8 @@ const albQuery = `# AWS Application Load Balancer: turn on access logs, which th
 # 2. else the first product of the user agent, without its version ("checkout-service/2.4.1
 #    (linux)" gives checkout-service), which an exact row of the map may rename;
 # 3. a browser (Mozilla) or a generic HTTP library (curl, okhttp, python-requests, Java,
-#    aws-sdk-*, ...) names no caller: it is unnamed.
+#    aws-sdk-*, ...) names no caller, unless an exact row of the caller map names it (the
+#    product as the log writes it, such as okhttp,payments-android): it is unnamed.
 # Let every service send its own user agent, <service-name>/<version>.
 # The client address and the user agent are never sent.
 `
@@ -45,7 +46,7 @@ var albTypes = map[string]bool{"http": true, "https": true, "h2": true, "grpcs":
 var genericUserAgents = []string{
 	"okhttp", "python-requests", "python-urllib3", "aiohttp", "Go-http-client", "axios", "node-fetch", "undici",
 	"curl", "Wget", "Java", "Apache-HttpClient", "ReactorNetty", "RestSharp", ".NET", "PostmanRuntime", "aws-sdk-*",
-	"Boto3", "Botocore",
+	"Boto3", "Botocore", "Amazon", "Python-urllib", "grpc-*", "Ruby", "Faraday", "GuzzleHttp", "Dart", "Dalvik",
 }
 
 func parseALB(r io.Reader, _ ParseOptions, emit func(Record)) (ParseResult, error) {
@@ -102,7 +103,11 @@ func albRecord(line string) (Record, bool) {
 	if ap, err := netip.ParseAddrPort(fields[3]); err == nil {
 		rec.ClientAddr = ap.Addr().Unmap()
 	}
-	if product, ok := uaProduct(ua); ok && !isGenericUserAgent(product) {
+	// A generic product names no caller by itself; it is only the map-only key, so that an exact row of the caller
+	// map can still name it (after the CIDR rows: AddressFirst).
+	if product, ok := uaProduct(ua); ok && isGenericUserAgent(product) {
+		rec.CallerKey = product
+	} else if ok {
 		rec.Caller = product
 	}
 	return rec, true
@@ -110,7 +115,7 @@ func albRecord(line string) (Record, bool) {
 
 // albRequest splits a request line, "GET https://api.example.com:443/orders/8812?x=1 HTTP/1.1", into its upper-case
 // method, its lower-case host without the port and its path. The query string and fragment are dropped first. ok is
-// false for anything else, such as the "- http://host:80- " of a client that sent no full request.
+// false for anything else: a request field that is not an HTTP request line is skipped.
 func albRequest(request string) (method, host, path string, ok bool) {
 	method, rest, ok := strings.Cut(request, " ")
 	if !ok || method == "-" || !isToken(method) {
