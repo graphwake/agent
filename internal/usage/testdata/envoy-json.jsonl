@@ -1,0 +1,8 @@
+{"caller":"checkout-web","host":"api.example.com","method":"GET","path":"/orders/1?token=abc123","time":"2026-12-01T08:57:31.734Z"}
+{"caller":"checkout-web","host":"api.example.com","method":"POST","path":"/orders","time":"2026-12-01T08:57:31.747Z"}
+{"caller":"billing-batch","host":"api.example.com","method":"GET","path":"/legacy/orders/2?expand=lines","time":"2026-12-01T08:57:31.758Z"}
+{"caller":null,"host":"api.example.com","method":"GET","path":"/orders/3","time":"2026-12-01T08:57:31.768Z"}
+{"caller":"inventory-sync","host":"API.Example.com:443","method":"DELETE","path":"/orders/4","time":"2026-12-01T08:57:31.778Z"}
+{"caller":"CN=checkout,O=Acme","host":"orders.shop.svc.cluster.local:18082","method":"GET","path":"/orders/7?token=abc","time":"2026-12-01T09:01:13.892Z"}
+{"caller":"CN=billing-batch,OU=payments,O=Acme","host":"orders.shop.svc.cluster.local:18082","method":"POST","path":"/orders","time":"2026-12-01T09:01:13.911Z"}
+{"caller":"CN=Jane Doe,UID=jdoe,DC=example,DC=com","host":"orders.shop.svc.cluster.local:18082","method":"GET","path":"/orders/8","time":"2026-12-01T09:01:13.926Z"}

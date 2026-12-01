@@ -1,0 +1,4 @@
+{"authority":"orders.shop.svc.cluster.local:18083","downstream_peer_uri_san":"spiffe://cluster.local/ns/shop/sa/checkout","method":"GET","path":"/orders/9?expand=lines","start_time":"2026-12-01T09:01:13.941Z","upstream_cluster":"inbound|8080||"}
+{"authority":"orders.shop.svc.cluster.local:18083","downstream_peer_uri_san":"spiffe://cluster.local/ns/shop/sa/checkout","method":"PUT","path":"/orders/9","start_time":"2026-12-01T09:01:13.955Z","upstream_cluster":"inbound|8080||"}
+{"authority":"orders.shop.svc.cluster.local:18083","downstream_peer_uri_san":null,"method":"GET","path":"/orders/10","start_time":"2026-12-01T09:01:13.968Z","upstream_cluster":"inbound|8080||"}
+{"authority":"orders.shop.svc.cluster.local:18083","downstream_peer_uri_san":"spiffe://cluster.local/ns/shop/sa/checkout","method":"GET","path":"/catalog/items/3","start_time":"2026-12-01T09:01:13.984Z","upstream_cluster":"outbound|8080||catalog.shop.svc.cluster.local"}

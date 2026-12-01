@@ -19,27 +19,29 @@ import (
 )
 
 const usageHelp = `usage: graphwake usage --source <preset> [--input <file>] [--url <api-url>] [--service <name>]
-                       [--caller-field <field>] [--caller-map <file>] [--no-counts] [--dry-run]
-       graphwake usage query --source <preset>
+                       [--caller-field <field>] [--caller-map <file>] [--mesh istio] [--no-counts] [--dry-run]
+       graphwake usage query --source <preset> [--mesh istio]
 Reads a gateway log or trace export from --input or stdin and sends Graphwake a summary: which caller used which
 endpoint, how often and when last. Other than the one value you choose as the caller name, nothing from a request
 is sent. A caller name that matches one of the withholding rules listed in the README is withheld; the rules are a
 safety net, not a guarantee, so choose a caller field that holds a client or application name.
 --caller-map names a CSV file of match,name rows (an exact value, an address or a CIDR prefix, and the name to send)
 that names callers the input only knows by an address or a key; the file is never sent.
-Presets: apim, appinsights, datadog, generic, kong, nginx, otel. "graphwake usage query" prints the query or configuration that produces the input.
+--mesh istio (only with --source envoy) reads Istio sidecar logs: the caller is the calling workload's
+<namespace>/<service account>, and outbound sidecar lines are left out.
+Presets: alb, apigateway, apim, appinsights, datadog, envoy, generic, kong, nginx, otel. "graphwake usage query" prints the query or configuration that produces the input.
 --dry-run prints the summary that would be sent and what is not sent; it sends no summary, it only fetches the
 endpoint list with the usage key. In CI always pass --input.
 The usage key is read from GRAPHWAKE_USAGE_KEY (--key is accepted but not recommended).
 Environment variables (a flag wins over its variable): GRAPHWAKE_USAGE_SOURCE, GRAPHWAKE_USAGE_INPUT,
 GRAPHWAKE_USAGE_KEY, GRAPHWAKE_URL (for --url), GRAPHWAKE_USAGE_SERVICE, GRAPHWAKE_USAGE_CALLER_FIELD,
-GRAPHWAKE_CALLER_MAP, GRAPHWAKE_USAGE_NO_COUNTS, GRAPHWAKE_USAGE_DRY_RUN.`
+GRAPHWAKE_CALLER_MAP, GRAPHWAKE_MESH, GRAPHWAKE_USAGE_NO_COUNTS, GRAPHWAKE_USAGE_DRY_RUN.`
 
 // usageConfig is the resolved usage configuration: flags first, then GRAPHWAKE_USAGE_* variables (the API URL:
-// GRAPHWAKE_URL; the caller map: GRAPHWAKE_CALLER_MAP).
+// GRAPHWAKE_URL; the caller map: GRAPHWAKE_CALLER_MAP; the mesh: GRAPHWAKE_MESH).
 type usageConfig struct {
-	Source, Input, Key, URL, Service, CallerField, CallerMap string
-	NoCounts, DryRun                                         bool
+	Source, Input, Key, URL, Service, CallerField, CallerMap, Mesh string
+	NoCounts, DryRun                                               bool
 }
 
 // parseUsage reads the usage flags and fills the gaps from the environment.
@@ -54,6 +56,7 @@ func parseUsage(args []string, getenv func(string) string) (usageConfig, error) 
 	fs.StringVar(&c.Service, "service", "", "")
 	fs.StringVar(&c.CallerField, "caller-field", "", "")
 	fs.StringVar(&c.CallerMap, "caller-map", "", "")
+	fs.StringVar(&c.Mesh, "mesh", "", "")
 	fs.BoolVar(&c.NoCounts, "no-counts", false, "")
 	fs.BoolVar(&c.DryRun, "dry-run", false, "")
 	if err := fs.Parse(args); err != nil {
@@ -83,6 +86,10 @@ func parseUsage(args []string, getenv func(string) string) (usageConfig, error) 
 		c.CallerMap = getenv("GRAPHWAKE_CALLER_MAP")
 	}
 	c.CallerMap = strings.TrimSpace(c.CallerMap)
+	if c.Mesh == "" {
+		c.Mesh = getenv("GRAPHWAKE_MESH")
+	}
+	c.Mesh = strings.ToLower(strings.TrimSpace(c.Mesh))
 	if !set["no-counts"] {
 		c.NoCounts = truthy(getenv("GRAPHWAKE_USAGE_NO_COUNTS"))
 	}
@@ -147,6 +154,23 @@ func findPreset(source string) (p usage.Preset, problem string, ok bool) {
 	return p, "unknown source (one of: " + names + ")", false
 }
 
+// meshQuery checks --mesh against the preset: "" always works; another value only when the preset reads that mesh
+// (envoy: istio). query is the text usage query prints; problem says why the value cannot be used. The value is
+// never repeated.
+func meshQuery(p usage.Preset, mesh string) (query, problem string) {
+	if mesh == "" {
+		return p.Query, ""
+	}
+	if p.MeshQueries == nil {
+		return "", "--mesh works only with --source envoy"
+	}
+	q, ok := p.MeshQueries[mesh]
+	if !ok {
+		return "", `--mesh takes only "istio"`
+	}
+	return q, ""
+}
+
 // usageQuery prints the preset's query or configuration text (several lines, no network call).
 func usageQuery(args []string, d Deps) int {
 	r, cfg, _, ok := usageStart(args, d)
@@ -158,7 +182,12 @@ func usageQuery(args []string, d Deps) int {
 		r.Warn("%s", problem)
 		return 0
 	}
-	io.WriteString(d.Out, p.Query)
+	query, problem := meshQuery(p, cfg.Mesh)
+	if problem != "" {
+		r.Warn("%s", problem)
+		return 0
+	}
+	io.WriteString(d.Out, query)
 	return 0
 }
 
@@ -189,6 +218,10 @@ func usageSend(args []string, d Deps) int {
 	}
 	preset, problem, ok := findPreset(cfg.Source)
 	if !ok {
+		r.Warn("usage not sent: %s", problem)
+		return 0
+	}
+	if _, problem := meshQuery(preset, cfg.Mesh); problem != "" {
 		r.Warn("usage not sent: %s", problem)
 		return 0
 	}
@@ -226,6 +259,9 @@ func usageSend(args []string, d Deps) int {
 		if s.skipped > 0 {
 			io.WriteString(d.Out, unreadLines(s.skipped)+"\n")
 		}
+		if s.outbound > 0 {
+			io.WriteString(d.Out, outboundLines(s.outbound)+"\n")
+		}
 		if s.partial {
 			io.WriteString(d.Out, "Note: the export was incomplete ("+partialReason+").\n")
 		}
@@ -251,6 +287,7 @@ type summary struct {
 	requests  int64 // every request read, saturating
 	mapped    int64 // requests the caller map named, saturating
 	skipped   int64 // lines or elements the preset could not read
+	outbound  int64 // service mesh sidecar lines of the client side, left out
 	partial   bool  // the tool said its export is incomplete
 }
 
@@ -290,7 +327,7 @@ func buildSummary(ctx context.Context, r *report.Reporter, cfg usageConfig, pres
 	agg := usage.NewAggregator(matcher, cfg.NoCounts)
 	var records int64
 	content := &contentReader{r: in}
-	parsed, err := preset.Parse(content, usage.ParseOptions{CallerField: cfg.CallerField}, func(rec usage.Record) {
+	parsed, err := preset.Parse(content, usage.ParseOptions{CallerField: cfg.CallerField, Mesh: cfg.Mesh}, func(rec usage.Record) {
 		records++
 		s.requests = usage.AddCount(s.requests, max(rec.Count, 1))
 		if mapCaller(callers, &rec, preset.AddressFirst) {
@@ -298,7 +335,7 @@ func buildSummary(ctx context.Context, r *report.Reporter, cfg usageConfig, pres
 		}
 		agg.Add(rec)
 	})
-	s.skipped, s.partial = parsed.Skipped, parsed.Partial
+	s.skipped, s.partial, s.outbound = parsed.Skipped, parsed.Partial, parsed.Outbound
 	if s.partial && records == 0 {
 		r.Warn("usage not sent: the export was incomplete (%s) and held no requests", partialReason)
 		return s, false
@@ -308,7 +345,10 @@ func buildSummary(ctx context.Context, r *report.Reporter, cfg usageConfig, pres
 		return s, false
 	}
 	if records == 0 && s.skipped == 0 {
-		if content.seen {
+		if s.outbound > 0 {
+			r.Warn("usage not sent: the input held only outbound sidecar lines; collect the inbound (server) sidecar log " +
+				"(see graphwake usage query --source envoy --mesh istio)")
+		} else if content.seen {
 			r.Warn("usage not sent: the input held no requests")
 		} else if cfg.Input != "" {
 			r.Warn("usage not sent: the input file is empty")
@@ -353,7 +393,7 @@ func sendSummary(ctx context.Context, r *report.Reporter, s summary, client *usa
 		r.Warn("%s", res.Warning)
 		return
 	}
-	r.Info("%s", res.Info+usageNotes(s.snap, s.skipped, res.SkippedRows, s.partial))
+	r.Info("%s", res.Info+usageNotes(s.snap, s.skipped, s.outbound, res.SkippedRows, s.partial))
 }
 
 const noInput = "no input (give --input or pipe a file)"
@@ -456,9 +496,20 @@ func unreadLines(skipped int64) string {
 	return usage.Plural(skipped, "line", "lines") + " could not be read."
 }
 
+// outboundLines says how many outbound sidecar lines were left out ("1 outbound sidecar line was left out (only the
+// inbound log counts)."): a sentence of the success line, and a line of its own after a --dry-run summary.
+func outboundLines(n int64) string {
+	verb := " were"
+	if n == 1 {
+		verb = " was"
+	}
+	return usage.Plural(n, "outbound sidecar line", "outbound sidecar lines") + verb + " left out (only the inbound log counts)."
+}
+
 // usageNotes are the sentences after the success line: what was counted but not sent, the lines the parser
-// skipped, the rows the server did not accept and, last, whether the tool said its export is incomplete.
-func usageNotes(snap usage.Snapshot, skipped, notAccepted int64, partial bool) string {
+// skipped, the outbound sidecar lines left out, the rows the server did not accept and, last, whether the tool said
+// its export is incomplete.
+func usageNotes(snap usage.Snapshot, skipped, outbound, notAccepted int64, partial bool) string {
 	var b strings.Builder
 	if n := snap.UnmatchedRequests; n > 0 {
 		b.WriteString(" " + usage.Plural(n, "request", "requests") + " matched no endpoint.")
@@ -473,6 +524,9 @@ func usageNotes(snap usage.Snapshot, skipped, notAccepted int64, partial bool) s
 	}
 	if skipped > 0 {
 		b.WriteString(" " + unreadLines(skipped))
+	}
+	if outbound > 0 {
+		b.WriteString(" " + outboundLines(outbound))
 	}
 	if notAccepted == 1 {
 		b.WriteString(" 1 row was not accepted.")

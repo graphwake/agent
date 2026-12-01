@@ -17,7 +17,7 @@ import (
 
 // Preset reads one tool's export and turns it into records.
 type Preset struct {
-	Name        string // "alb" | "apigateway" | "apim" | "appinsights" | "datadog" | "generic" | "kong" | "nginx" | "otel"
+	Name        string // "alb" | "apigateway" | "apim" | "appinsights" | "datadog" | "envoy" | "generic" | "kong" | "nginx" | "otel"
 	DefaultKind string // "client" | "service"; "" for generic, where every row gives its own kind
 	// Parse streams r and calls emit for every record. A line or element it cannot read is skipped and counted; its
 	// content never appears in the result or the error. err is a read error, or says that the input held something
@@ -29,6 +29,9 @@ type Preset struct {
 	// AddressFirst: the caller map's CIDR rows, tried against the record's ClientAddr, come before its exact rows
 	// tried against the map-only key and the caller (alb: the client address beats the user agent).
 	AddressFirst bool
+	// MeshQueries is the Query text for each --mesh value the preset reads (envoy: "istio"); nil when the preset
+	// takes no --mesh.
+	MeshQueries map[string]string
 }
 
 // ParseResult is what a preset reports besides its records.
@@ -38,12 +41,16 @@ type ParseResult struct {
 	// it: datadog for an answer whose meta reports a status other than "done" or a warning, or an answer cut short;
 	// appinsights for an API answer (the "tables" form) with an "error" member that is not null.
 	Partial bool
+	// Outbound: lines a service mesh sidecar wrote for the client side of a call (envoy with --mesh istio), left out
+	// so that a call counts once; neither read nor skipped.
+	Outbound int64
 }
 
 // ParseOptions changes how a preset reads its input.
 type ParseOptions struct {
 	CallerField string           // the field that names the caller; "" = the preset's default
 	Now         func() time.Time // the clock, for an input that carries no day (datadog); nil = time.Now
+	Mesh        string           // envoy: "" (plain Envoy) or "istio" (Istio sidecar logs)
 }
 
 var presets = map[string]Preset{
@@ -52,6 +59,7 @@ var presets = map[string]Preset{
 	"apim":        apimPreset,
 	"appinsights": appInsightsPreset,
 	"datadog":     datadogPreset,
+	"envoy":       envoyPreset,
 	"generic":     genericPreset,
 	"kong":        kongPreset,
 	"nginx":       nginxPreset,
