@@ -187,7 +187,7 @@ func TestUsage_query_prints_kql_without_network(t *testing.T) {
 		t.Fatalf("out =\n%s", out)
 	}
 	if out := b.usageRun(t, run{args: []string{"query", "--source", "nope"}}, false); out !=
-		`WARNING graphwake: unknown source "nope" (one of: apigateway, apim, appinsights, datadog, generic, kong, nginx, otel)` {
+		`WARNING graphwake: unknown source "nope" (one of: alb, apigateway, apim, appinsights, datadog, generic, kong, nginx, otel)` {
 		t.Fatalf("out = %q", out)
 	}
 	if b.usageGets != 0 || len(b.usagePosts) != 0 {
@@ -211,9 +211,9 @@ func TestUsage_every_failure_exits_zero(t *testing.T) {
 		{name: "no key", env: map[string]string{"GRAPHWAKE_USAGE_KEY": "<unset>"},
 			want: "usage not sent: no usage key (set GRAPHWAKE_USAGE_KEY)"},
 		{name: "unknown source", args: []string{"--source", "acme-gateway"},
-			want: `usage not sent: unknown source "acme-gateway" (one of: apigateway, apim, appinsights, datadog, generic, kong, nginx, otel)`},
+			want: `usage not sent: unknown source "acme-gateway" (one of: alb, apigateway, apim, appinsights, datadog, generic, kong, nginx, otel)`},
 		{name: "no source", args: []string{"--source", ""},
-			want: "usage not sent: no source given (one of: apigateway, apim, appinsights, datadog, generic, kong, nginx, otel)"},
+			want: "usage not sent: no source given (one of: alb, apigateway, apim, appinsights, datadog, generic, kong, nginx, otel)"},
 		{name: "unknown flag", args: []string{"--nope"}, want: "usage not sent: invalid arguments: unknown flag"},
 		{name: "bad URL", env: map[string]string{"GRAPHWAKE_URL": "ftp://x"},
 			want: "usage not sent: GRAPHWAKE_URL must be an http(s) URL"},
@@ -298,7 +298,7 @@ func TestUsage_output_never_contains_key_or_raw_path(t *testing.T) {
 	}
 	long := "gwu_" + strings.Repeat("Ab3_", 10) + "xyz"
 	if out := b.usageRun(t, run{args: []string{"--source", long}}, false); out !=
-		"WARNING graphwake: usage not sent: unknown source (one of: apigateway, apim, appinsights, datadog, generic, kong, nginx, otel)" {
+		"WARNING graphwake: usage not sent: unknown source (one of: alb, apigateway, apim, appinsights, datadog, generic, kong, nginx, otel)" {
 		t.Fatalf("out = %q", out)
 	}
 }
@@ -901,13 +901,31 @@ func TestMapCaller_order(t *testing.T) {
 		{usage.Record{Caller: "172.16.0.1"}, "172.16.0.1", false}, // the guard withholds it later
 	} {
 		rec := c.rec
-		mapped := mapCaller(m, &rec)
+		mapped := mapCaller(m, &rec, false)
 		if rec.Caller != c.want || mapped != c.wantMapped {
 			t.Errorf("%+v: caller %q mapped %v, want %q %v", c.rec, rec.Caller, mapped, c.want, c.wantMapped)
 		}
 	}
-	rec := usage.Record{CallerKey: "key-1", Caller: "name-1"}
-	if mapCaller(nil, &rec) || rec.Caller != "name-1" {
-		t.Errorf("nil map changed the record: %+v", rec)
+	// addressFirst (alb): the key, then the client address, then the caller.
+	for _, c := range []struct {
+		rec  usage.Record
+		want string
+	}{
+		{usage.Record{CallerKey: "key-1", Caller: "name-1", ClientAddr: addr}, "by-key"},
+		{usage.Record{Caller: "name-1", ClientAddr: addr}, "by-addr"},
+		{usage.Record{Caller: "name-1", ClientAddr: netip.MustParseAddr("172.16.0.1")}, "by-name"},
+		{usage.Record{Caller: "name-1"}, "by-name"},
+		{usage.Record{ClientAddr: addr}, "by-addr"},
+	} {
+		rec := c.rec
+		if !mapCaller(m, &rec, true) || rec.Caller != c.want {
+			t.Errorf("addressFirst %+v: caller %q, want %q", c.rec, rec.Caller, c.want)
+		}
+	}
+	for _, addressFirst := range []bool{false, true} {
+		rec := usage.Record{CallerKey: "key-1", Caller: "name-1", ClientAddr: addr}
+		if mapCaller(nil, &rec, addressFirst) || rec.Caller != "name-1" {
+			t.Errorf("nil map changed the record: %+v", rec)
+		}
 	}
 }

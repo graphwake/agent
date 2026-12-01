@@ -612,6 +612,7 @@ segment.
 
 | Source | Tool | Also accepted | Input | Caller name (kind) | `--caller-field` names |
 |---|---|---|---|---|---|
+| `alb` | AWS Application Load Balancer | `aws-alb`, `elb` | The access log files the load balancer writes to S3 (`.log.gz`, read compressed; plain text is read too; several files joined with `cat` are one input). | With `--caller-map`, a CIDR row holding the client address of `client:port`; else the user agent's first product without its version (`checkout-service/2.4.1 (linux)` gives `checkout-service`); a browser (`Mozilla`) or a generic HTTP library (`okhttp`, `python-requests`, `python-urllib3`, `aiohttp`, `Go-http-client`, `axios`, `node-fetch`, `undici`, `curl`, `Wget`, `Java`, `Apache-HttpClient`, `ReactorNetty`, `RestSharp`, `.NET`, `PostmanRuntime`, `aws-sdk-*`, `Boto3`, `Botocore`, any letter case) names no caller (`client`). The address and the user agent are never sent. | Not used. |
 | `apigateway` | Amazon API Gateway | `api-gateway`, `apigw` | A CloudWatch Logs access log written in the printed format for REST APIs or HTTP APIs (one JSON object per line), as `aws logs filter-log-events --output text --query 'events[].[message]'` exports it, or the JSON array of `--output json --query 'events[].message'`. | The `caller` member (a Lambda authorizer's principal or context key); an API key id or JWT `client_id` only through a `--caller-map` row, never sent (`client`). | A member of the log line, other than `apiKeyId` and `clientId`. |
 | `apim` | Azure API Management | `azure-apim`, `api-management` | The JSON that `az monitor log-analytics query -o json` writes for the printed query over `ApiManagementGatewayLogs` (requests of the last 7 days, grouped). | The subscription, `ApimSubscriptionId` (`client`). | A column of the result. |
 | `appinsights` | Azure Application Insights | `app-insights`, `applicationinsights`, `application-insights` | The JSON that `az monitor log-analytics query -o json` writes for the printed query over `AppDependencies` (outgoing HTTP calls of the last 7 days, grouped; workspace-based Application Insights). The answer of `az monitor app-insights query` is read too when its columns are named as in the printed query (`Host`, `Method`, `Path`, `Calls`, `LastSeen`), with the caller in `AppRoleName` or the classic `cloud_RoleName`. | The calling service, `AppRoleName`, else `cloud_RoleName` (`service`). | A column of the result. |
@@ -626,8 +627,8 @@ configuration that produces the input (for `generic`, the header line and one ex
 makes no network call. Source names ignore letter case.
 
 - `apim`, `appinsights`, `datadog` and `generic` read request counts from the input: `Calls` in `apim` and
-  `appinsights`, the `c0` count in `datadog`, `count` in `generic` (empty: one request). In `apigateway`, `kong`,
-  `nginx` and `otel` every line or span is one request.
+  `appinsights`, the `c0` count in `datadog`, `count` in `generic` (empty: one request). In `alb`, `apigateway`,
+  `kong`, `nginx` and `otel` every line or span is one request.
 - `datadog`: the answers carry no dates, so every request gets the day the step runs (UTC).
 - `kong` reads only `consumer`, `request.method`, `request.uri`, `request.headers.host` (or the host in
   `request.url`), `started_at` and the `--caller-field` path of an entry; every other member is passed over
@@ -636,6 +637,9 @@ makes no network call. Source names ignore letter case.
 - `apigateway` takes the logged route as the template (`/orders/{id}`, or the path of `GET /orders/{id}`); a
   `$default` route or a route with a greedy `{proxy+}` segment has no template and counts as matching no endpoint.
   The stage is not in the logged route: when the spec's server URL carries it, add a source mapping on the host.
+- `alb` reads the type, the time, `client:port`, the request line and the user agent, the first 14 fields of an
+  entry; the fields after them, which AWS adds to over time, are passed over. An entry whose request line is no
+  HTTP request (the `- http://host:80- ` of a client that sent no full request) is skipped and counted.
 - In `generic`, `service` is the Graphwake service name and `path` is a concrete path or a template such as
   `/orders/{id}`.
 - In every preset, the query string of the request path is dropped before the path is matched.
@@ -655,7 +659,7 @@ A flag wins over the variable. The two switches take `true`, `1`, `yes` or `on` 
 | `--url` | `GRAPHWAKE_URL` | Graphwake API URL, the same variable `upload` reads. Default `https://api.graphwake.com`. |
 | `--service` | `GRAPHWAKE_USAGE_SERVICE` | The Graphwake service a request belongs to when no mapping, no server URL host and no `service` column decides it. It must name a service in the endpoint list. Default: none. |
 | `--caller-field` | `GRAPHWAKE_USAGE_CALLER_FIELD` | The field that names the caller (see the last column of [Supported sources](#supported-sources)). Default: the preset's. |
-| `--caller-map` | `GRAPHWAKE_CALLER_MAP` | A CSV file of `match,name` rows (an optional `match,name` header line first) that names callers the input knows only by an address or a key. `match` is an exact value, an address or a CIDR prefix such as `10.2.0.0/16`; `name` is the caller name sent instead. An exact row wins, then the longest prefix; a mapped name still goes through the withholding rules, and an address no row matches is withheld as before. The file and its match values are never sent. A row that cannot be used stops the run before the input is read; the warning names the row number only. With `--dry-run` two more lines say how many requests the map named and how many were left unnamed. Default: none. |
+| `--caller-map` | `GRAPHWAKE_CALLER_MAP` | A CSV file of `match,name` rows (an optional `match,name` header line first) that names callers the input knows only by an address or a key. `match` is an exact value, an address or a CIDR prefix such as `10.2.0.0/16`; `name` is the caller name sent instead. An exact row wins, then the longest prefix (for `alb` the prefix holding the client address comes first, then an exact row on the user agent's product); a mapped name still goes through the withholding rules, and an address no row matches is withheld as before. The file and its match values are never sent. A row that cannot be used stops the run before the input is read; the warning names the row number only. With `--dry-run` two more lines say how many requests the map named and how many were left unnamed. Default: none. |
 | `--no-counts` | `GRAPHWAKE_USAGE_NO_COUNTS=true` | Send no per-row request counts: the rows have no `count` and `countsIncluded` is `false`. The three totals (`unmatchedRequests`, `withheldRequests`, `anonymousRequests`) are still sent. Default: off, counts are sent. |
 | `--dry-run` | `GRAPHWAKE_USAGE_DRY_RUN=true` | Fetch the endpoint list, build the summary and print it with what is not sent (see [What the usage step sends](#what-the-usage-step-sends)), and say so when the summary has no rows and would not be sent. It sends no summary; it only fetches the endpoint list with the usage key. Default: off. |
 
@@ -832,7 +836,7 @@ configuration). The usage key is never printed. Warnings use the CI's warning fo
 | `1 line could not be read.` | Printed after a `--dry-run` summary when the preset skipped lines or elements (`2 lines could not be read.` for more); nothing when it skipped none. |
 | `Note: the export was incomplete (the tool reported a timeout or a warning).` | Printed after a `--dry-run` summary when the export was incomplete. |
 | `Note: this summary has no rows, so it would not be sent.` | The last line of a `--dry-run` whose summary has no rows: the same run without `--dry-run` sends nothing and warns why. |
-| warning `usage not sent: no source given (one of: apigateway, apim, appinsights, datadog, generic, kong, nginx, otel)` | No `--source`. An unknown name gives `unknown source "<name>" (one of: ...)`; the name is repeated only when it is up to 20 lower-case letters, digits and hyphens, else the line is `unknown source (one of: ...)`. |
+| warning `usage not sent: no source given (one of: alb, apigateway, apim, appinsights, datadog, generic, kong, nginx, otel)` | No `--source`. An unknown name gives `unknown source "<name>" (one of: ...)`; the name is repeated only when it is up to 20 lower-case letters, digits and hyphens, else the line is `unknown source (one of: ...)`. |
 | warning `usage not sent: invalid arguments: ...` | An unknown flag, a flag without its value or an invalid value (such as `--no-counts=maybe`). `graphwake usage query` prints the same line. |
 | warning `usage not sent: unexpected argument (flags take the form --name value)` | A word that is not a flag. |
 | warning `usage not sent: no usage key (set GRAPHWAKE_USAGE_KEY)` | No key. |

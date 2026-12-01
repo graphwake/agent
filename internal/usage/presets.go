@@ -17,7 +17,7 @@ import (
 
 // Preset reads one tool's export and turns it into records.
 type Preset struct {
-	Name        string // "apigateway" | "apim" | "appinsights" | "datadog" | "generic" | "kong" | "nginx" | "otel"
+	Name        string // "alb" | "apigateway" | "apim" | "appinsights" | "datadog" | "generic" | "kong" | "nginx" | "otel"
 	DefaultKind string // "client" | "service"; "" for generic, where every row gives its own kind
 	// Parse streams r and calls emit for every record. A line or element it cannot read is skipped and counted; its
 	// content never appears in the result or the error. err is a read error, or says that the input held something
@@ -26,6 +26,9 @@ type Preset struct {
 	// Query is the text `usage query` prints, ending in a newline: the tool's query or configuration; for generic
 	// the CSV header and one example line.
 	Query string
+	// AddressFirst: the caller map's CIDR rows, tried against the record's ClientAddr, come before its exact rows
+	// tried against the caller (alb: the client address beats the user agent). The map-only key is still first.
+	AddressFirst bool
 }
 
 // ParseResult is what a preset reports besides its records.
@@ -44,6 +47,7 @@ type ParseOptions struct {
 }
 
 var presets = map[string]Preset{
+	"alb":         albPreset,
 	"apigateway":  apigatewayPreset,
 	"apim":        apimPreset,
 	"appinsights": appInsightsPreset,
@@ -57,6 +61,8 @@ var presets = map[string]Preset{
 // presetAliases are the other names a preset is known by. PresetByName accepts them; PresetNames and every message
 // use the canonical name.
 var presetAliases = map[string]string{
+	"aws-alb":              "alb",
+	"elb":                  "alb",
 	"api-gateway":          "apigateway",
 	"apigw":                "apigateway",
 	"app-insights":         "appinsights",

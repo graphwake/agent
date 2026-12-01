@@ -66,7 +66,7 @@ func dump(rs []Record) string {
 }
 
 func TestPresets_registry(t *testing.T) {
-	if got, want := PresetNames(), []string{"apigateway", "apim", "appinsights", "datadog", "generic", "kong", "nginx", "otel"}; !reflect.DeepEqual(got, want) {
+	if got, want := PresetNames(), []string{"alb", "apigateway", "apim", "appinsights", "datadog", "generic", "kong", "nginx", "otel"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("PresetNames() = %v, want %v", got, want)
 	}
 	for _, name := range PresetNames() {
@@ -75,7 +75,7 @@ func TestPresets_registry(t *testing.T) {
 			t.Errorf("PresetByName(%q) = %+v, %v", name, p, ok)
 		}
 	}
-	kinds := map[string]string{"generic": "", "apigateway": "client", "apim": "client", "appinsights": "service", "datadog": "service", "kong": "client",
+	kinds := map[string]string{"generic": "", "alb": "client", "apigateway": "client", "apim": "client", "appinsights": "service", "datadog": "service", "kong": "client",
 		"nginx": "client", "otel": "service"}
 	for name, kind := range kinds {
 		if p, _ := PresetByName(name); p.DefaultKind != kind {
@@ -88,6 +88,7 @@ func TestPresetByName_aliases(t *testing.T) {
 	aliases := map[string]string{
 		"app-insights": "appinsights", "applicationinsights": "appinsights", "application-insights": "appinsights",
 		"api-gateway": "apigateway", "apigw": "apigateway",
+		"aws-alb": "alb", "elb": "alb",
 		"azure-apim": "apim", "api-management": "apim",
 		"opentelemetry": "otel", "otlp": "otel",
 		"dd":  "datadog",
@@ -112,7 +113,7 @@ func TestPresetByName_aliases(t *testing.T) {
 		}
 	}
 	// Aliases are accepted, never listed.
-	if got, want := PresetNames(), []string{"apigateway", "apim", "appinsights", "datadog", "generic", "kong", "nginx", "otel"}; !reflect.DeepEqual(got, want) {
+	if got, want := PresetNames(), []string{"alb", "apigateway", "apim", "appinsights", "datadog", "generic", "kong", "nginx", "otel"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("PresetNames() = %v, want %v", got, want)
 	}
 }
@@ -214,6 +215,7 @@ func badLineCases() []badLineCase {
 	otelLine := `{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"checkout-web"}}]},"scopeSpans":[{"spans":[{"kind":3,"startTimeUnixNano":"1794993164000000000","attributes":[{"key":"http.request.method","value":{"stringValue":"GET"}},{"key":"url.full","value":{"stringValue":"https://orders.internal/v1/orders/1"}}]}]}]}]}`
 	kongRow := `{"consumer":{"username":"checkout-web"},"request":{"headers":{"host":"gateway.example"},"uri":"/orders/1","method":"GET","querystring":{}},"started_at":1794993164000}`
 	apigwRow := `{"time":"18/Nov/2026:09:12:44 +0000","method":"GET","host":"api.example.com","route":"/orders/{id}","caller":"checkout-web"}`
+	albRow := albLine("192.0.2.10:2817", albGet, "checkout-service/2.4.1")
 	nginxRow := `{"time":"2026-11-18T09:12:44+00:00","method":"GET","host":"gateway.example","path":"/orders/1","caller":"checkout-web"}`
 	aiRow := `{"AppRoleName":"checkout-web","Host":"orders.internal","Method":"GET","Path":"/orders/1","Calls":"2","LastSeen":"2026-11-18T09:12:44Z","TableName":"PrimaryResult"}`
 	aiTables := `{"tables":[{"name":"PrimaryResult","columns":[{"name":"AppRoleName"},{"name":"Host"},{"name":"Method"},{"name":"Path"},{"name":"Calls"},{"name":"LastSeen"}],"rows":[`
@@ -252,6 +254,9 @@ func badLineCases() []badLineCase {
 		{"apigateway lines", "apigateway", apigwRow + "\n" + garbage + "\n" + errorLine + "\n" + apigwRow + "\n" +
 			strings.Replace(apigwRow, `"/orders/{id}"`, `"`+marker+`"`, 1) + "\n" + strings.Replace(apigwRow, `"18/Nov`, `"`+marker, 1) + "\n", 2, 4},
 		{"apigateway json array", "apigateway", "[\n" + strconv.Quote(apigwRow) + ",\n42,\n\"" + marker + "\",\n" + apigwRow + "\n]", 2, 2},
+		{"alb", "alb", albRow + "\n" + garbage + "\n" + errorLine + "\n" + albRow + "\n" +
+			albLine("192.0.2.10:2817", "GET https://api.example.com:443"+marker+" HTTP/1.1", "checkout-service/2.4.1") + "\n" +
+			strings.Replace(albRow, "2026-11-18T09:12:44.186641Z", marker, 1) + "\n" + `{"time":"` + marker + `"}` + "\n", 2, 5},
 		{"nginx", "nginx", `["` + marker + `"]` + "\n" + nginxRow + "\n" + garbage + "\n" + nginxRow + "\n" + strings.Replace(nginxRow, `"GET"`, `""`, 1) + "\n", 2, 3},
 		{"appinsights log analytics array", "appinsights", "[\n" + aiRow + ",\n42,\n\"" + marker + "\",\n" + strings.Replace(aiRow, `"Calls":"2"`, `"Calls":"`+marker+`"`, 1) + ",\n" + aiRow + "\n]", 2, 3},
 		{"appinsights lines with an [error] line", "appinsights", aiRow + "\n" + errorLine + "\n" + aiRow + "\n", 2, 1},
@@ -375,6 +380,7 @@ func TestParsers_read_error_is_returned(t *testing.T) {
 		"kong":       `[{"request":{"uri":"/x","method":"GET"},"started_at":1794993164000},`,
 		"nginx":      `{"time":"2026-11-18T09:12:44+00:00","method":"GET","path":"/x"}` + "\n",
 		"apigateway": `{"time":"18/Nov/2026:09:12:44 +0000","method":"GET","route":"/x"}` + "\n",
+		"alb":        albLine("192.0.2.10:2817", albGet, "checkout-service/2.4.1") + "\n",
 		"appinsights": `{"tables":[{"columns":[{"name":"Method"},{"name":"Path"},{"name":"Calls"},{"name":"LastSeen"}],` +
 			`"rows":[["GET","/x",1,"2026-11-18T00:00:00Z"],`,
 		"datadog": `{"data":[{"attributes":{"by":{"@http.method":"GET","@http.url_details.path":"/x"},"compute":{"c0":1}}},`,
@@ -405,6 +411,7 @@ func TestParsers_stream_large_input(t *testing.T) {
 		{"kong", "", `{"consumer":{"username":"checkout-web"},"request":{"headers":{"host":"gateway.example","user-agent":"checkout-web/2.4"},"uri":"/orders/%d?expand=lines","method":"GET","querystring":{"expand":"lines"}},"started_at":1794993164000}` + "\n", "", ""},
 		{"nginx", "", `{"time":"2026-11-18T09:12:44+00:00","method":"GET","host":"gateway.example","path":"/orders/%d","caller":"checkout-web"}` + "\n", "", ""},
 		{"apigateway", "", `{"time":"18/Nov/2026:09:12:44 +0000","method":"GET","host":"api.example.com","route":"/orders/%d","caller":"checkout-web"}` + "\n", "", ""},
+		{"alb", "", albLine("192.0.2.10:2817", "GET https://api.example.com:443/orders/%d?expand=lines HTTP/1.1", "checkout-service/2.4.1") + "\n", "", ""},
 		{"appinsights", `{"tables":[{"name":"PrimaryResult","columns":[{"name":"AppRoleName","type":"string"},{"name":"Host","type":"string"},` +
 			`{"name":"Method","type":"string"},{"name":"Path","type":"string"},{"name":"Calls","type":"long"},{"name":"LastSeen","type":"datetime"}],"rows":[` + "\n",
 			`["checkout-web","orders.internal","GET","/orders/%d",1,"2026-11-18T09:12:44Z"]`, "\n]}]}\n", ",\n"},
@@ -706,6 +713,8 @@ func TestParsers_line_over_the_cap_is_skipped(t *testing.T) {
 	}{
 		{"nginx", "nginx", "", `{"time":"2026-11-18T10:00:00+00:00","method":"GET","host":"orders.internal","path":"/v1/orders/1","caller":"checkout-web","pad":"`, `"}`, nginxGood},
 		{"apigateway", "apigateway", "", `{"time":"18/Nov/2026:09:12:44 +0000","method":"GET","host":"api.example.com","route":"/orders/{id}","caller":"checkout-web","pad":"`, `"}`, apigwGood},
+		{"alb", "alb", "", strings.SplitAfter(albLine("192.0.2.10:2817", albGet, "checkout-service/2.4.1"), "/orders/")[0],
+			strings.SplitAfter(albLine("192.0.2.10:2817", albGet, "checkout-service/2.4.1"), "/orders/")[1], albLine("192.0.2.10:2817", albGet, "checkout-service/2.4.1")},
 		{"kong lines", "kong", "", `{"pad":"`, `","consumer":{"username":"checkout-web"},"request":{"headers":{"host":"gateway.example"},"uri":"/orders/1","method":"GET"},"started_at":1794993164000}`, kongGood},
 		{"generic JSON lines", "generic", "", `{"caller":"checkout-web","method":"GET","path":"/orders/1","lastSeen":"2026-11-18","pad":"`, `"}`, `{"caller":"checkout-web","method":"GET","path":"/orders/1","lastSeen":"2026-11-18"}`},
 		{"generic CSV", "generic", csvHeader, "checkout-web,GET,/orders/", ",2026-11-18", csvGood},
@@ -732,6 +741,7 @@ func TestParsers_line_over_the_cap_is_skipped(t *testing.T) {
 
 // gzipFixtures is one testdata file per input form.
 var gzipFixtures = map[string]string{
+	"alb-access.log.gz":              "alb",
 	"apigateway-http.jsonl":          "apigateway",
 	"apigateway-rest.jsonl":          "apigateway",
 	"apim-log-analytics.json":        "apim",
@@ -771,6 +781,7 @@ func TestGzipInputRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		data = gunzipFixture(t, file, data)
 		plain, plainSkipped, err := parse(t, preset, string(data), fixedNow)
 		if err != nil || plainSkipped != 0 || len(plain) == 0 {
 			t.Fatalf("%s plain: %d records, skipped %d, err %v", file, len(plain), plainSkipped, err)
@@ -797,6 +808,7 @@ func TestTruncatedGzipCountsSkipped(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		data = gunzipFixture(t, file, data)
 		plain, _, _ := parse(t, preset, string(data), fixedNow)
 		whole := gzipBytes(t, data, []byte("\n"), data)
 		// Cut the stream inside the second copy, inside the trailer, and right after the header.

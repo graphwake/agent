@@ -122,7 +122,13 @@ func (m *CallerMap) Name(value string, addr netip.Addr) (string, bool) {
 	if !addr.IsValid() {
 		addr, _ = netip.ParseAddr(value)
 	}
-	if !addr.IsValid() {
+	return m.AddrName(addr)
+}
+
+// AddrName returns the name of the longest prefix row that holds addr. ok is false when addr is not set or no
+// prefix row holds it.
+func (m *CallerMap) AddrName(addr netip.Addr) (string, bool) {
+	if m == nil || !addr.IsValid() {
 		return "", false
 	}
 	addr = addr.Unmap()

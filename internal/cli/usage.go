@@ -293,7 +293,7 @@ func buildSummary(ctx context.Context, r *report.Reporter, cfg usageConfig, pres
 	parsed, err := preset.Parse(content, usage.ParseOptions{CallerField: cfg.CallerField}, func(rec usage.Record) {
 		records++
 		s.requests = usage.AddCount(s.requests, max(rec.Count, 1))
-		if mapCaller(callers, &rec) {
+		if mapCaller(callers, &rec, preset.AddressFirst) {
 			s.mapped = usage.AddCount(s.mapped, max(rec.Count, 1))
 		}
 		agg.Add(rec)
@@ -376,11 +376,15 @@ func loadCallerMap(path string) (m *usage.CallerMap, problem string) {
 }
 
 // mapCaller names rec's caller from the map: its map-only key against the exact rows first, then its caller against
-// the exact rows, then the longest prefix holding its client address (or its caller, when that is an address). A hit
-// replaces rec.Caller, which then still goes through the withholding guard; without one rec is left as it is, and
-// its key is never the caller. mapped reports a hit.
-func mapCaller(m *usage.CallerMap, rec *usage.Record) (mapped bool) {
+// the exact rows, then the longest prefix holding its client address (or its caller, when that is an address). With
+// addressFirst (a preset whose caller value is only a fallback for the address, alb) the prefix rows on the client
+// address come right after the key. A hit replaces rec.Caller, which then still goes through the withholding guard;
+// without one rec is left as it is, and its key is never the caller. mapped reports a hit.
+func mapCaller(m *usage.CallerMap, rec *usage.Record, addressFirst bool) (mapped bool) {
 	name, ok := m.KeyName(rec.CallerKey)
+	if !ok && addressFirst {
+		name, ok = m.AddrName(rec.ClientAddr)
+	}
 	if !ok {
 		name, ok = m.Name(rec.Caller, rec.ClientAddr)
 	}
