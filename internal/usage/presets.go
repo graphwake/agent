@@ -17,7 +17,7 @@ import (
 
 // Preset reads one tool's export and turns it into records.
 type Preset struct {
-	Name        string // "alb" | "apigateway" | "apim" | "appinsights" | "datadog" | "envoy" | "generic" | "kong" | "nginx" | "otel"
+	Name        string // "alb" | "apigateway" | "apim" | "appinsights" | "datadog" | "envoy" | "generic" | "kong" | "nginx" | "otel" | "traefik"
 	DefaultKind string // "client" | "service"; "" for generic, where every row gives its own kind
 	// Parse streams r and calls emit for every record. A line or element it cannot read is skipped and counted; its
 	// content never appears in the result or the error. err is a read error, or says that the input held something
@@ -64,6 +64,7 @@ var presets = map[string]Preset{
 	"kong":        kongPreset,
 	"nginx":       nginxPreset,
 	"otel":        otelPreset,
+	"traefik":     traefikPreset,
 }
 
 // presetAliases are the other names a preset is known by. PresetByName accepts them; PresetNames and every message

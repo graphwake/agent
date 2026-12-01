@@ -583,7 +583,9 @@ endpoint, how many times and on which day last. It reads one file or standard in
 scheduled CI job or any scheduler) and connects to nothing but Graphwake. The summary holds the caller name, the
 endpoint as a path template, the call count and the last-seen day. Other than the one value you choose as the caller
 name, nothing from a request is sent: no body, header, query string or IP address. `--dry-run` prints the summary it
-would send, and says so when nothing would be sent.
+would send, and says so when nothing would be sent. A gzip-compressed input (a `.gz` file, such as the AWS
+Application Load Balancer writes) is read as it is, in every preset. Callers that the input knows only by an IP
+address or a key can be named with a local `--caller-map` file, which is never sent.
 
 Optional. Without it, Graphwake still needs only your spec.
 
@@ -612,7 +614,7 @@ segment.
 
 | Source | Tool | Also accepted | Input | Caller name (kind) | `--caller-field` names |
 |---|---|---|---|---|---|
-| `alb` | AWS Application Load Balancer | `aws-alb`, `elb` | The access log files the load balancer writes to S3 (`.log.gz`, read compressed; plain text is read too; several files joined with `cat` are one input) Classic Load Balancer access logs are not read. | With `--caller-map`, a CIDR row holding the client address of `client:port`; else the user agent's first product without its version (`checkout-service/2.4.1 (linux)` gives `checkout-service`); a browser (`Mozilla`) or a generic HTTP library (`okhttp`, `python-requests`, `python-urllib3`, `aiohttp`, `Go-http-client`, `axios`, `node-fetch`, `undici`, `curl`, `Wget`, `Java`, `Apache-HttpClient`, `ReactorNetty`, `RestSharp`, `.NET`, `PostmanRuntime`, `aws-sdk-*`, `Boto3`, `Botocore`, `Amazon`, `Python-urllib`, `grpc-*`, `Ruby`, `Faraday`, `GuzzleHttp`, `Dart`, `Dalvik`, any letter case) names no caller unless an exact `--caller-map` row names that product as the log writes it (`okhttp,payments-android`; `OkHttp` needs the row `OkHttp`) (`client`). The address and the user agent are never sent. | Not used. |
+| `alb` | AWS Application Load Balancer | `aws-alb`, `elb` | The access log files the load balancer writes to S3 (`.log.gz`, read compressed; plain text is read too; several files joined with `cat` are one input). Classic Load Balancer access logs are not read. | With `--caller-map`, a CIDR row holding the client address of `client:port`; else the user agent's first product without its version (`checkout-service/2.4.1 (linux)` gives `checkout-service`); a browser (`Mozilla`) or a generic HTTP library (`okhttp`, `python-requests`, `python-urllib3`, `aiohttp`, `Go-http-client`, `axios`, `node-fetch`, `undici`, `curl`, `Wget`, `Java`, `Apache-HttpClient`, `ReactorNetty`, `RestSharp`, `.NET`, `PostmanRuntime`, `aws-sdk-*`, `Boto3`, `Botocore`, `Amazon`, `Python-urllib`, `grpc-*`, `Ruby`, `Faraday`, `GuzzleHttp`, `Dart`, `Dalvik`, any letter case) names no caller unless an exact `--caller-map` row names that product as the log writes it, such as `okhttp,payments-android` (`OkHttp` needs the row `OkHttp,payments-android`). The kind is `client`. The address and the user agent are never sent. | Not used. |
 | `apigateway` | Amazon API Gateway | `api-gateway`, `apigw` | A CloudWatch Logs access log written in the printed format for REST APIs or HTTP APIs (one JSON object per line), as `aws logs filter-log-events --output text --query 'events[].[message]'` exports it, or the JSON array of `--output json --query 'events[].message'`. | The `caller` member (a Lambda authorizer's principal or context key); an API key id or JWT `client_id` only through a `--caller-map` row, never sent (`client`). | A member of the log line, other than `apiKeyId` and `clientId`. |
 | `apim` | Azure API Management | `azure-apim`, `api-management` | The JSON that `az monitor log-analytics query -o json` writes for the printed query over `ApiManagementGatewayLogs` (requests of the last 7 days, grouped). | The subscription, `ApimSubscriptionId` (`client`). | A column of the result. |
 | `appinsights` | Azure Application Insights | `app-insights`, `applicationinsights`, `application-insights` | The JSON that `az monitor log-analytics query -o json` writes for the printed query over `AppDependencies` (outgoing HTTP calls of the last 7 days, grouped; workspace-based Application Insights). The answer of `az monitor app-insights query` is read too when its columns are named as in the printed query (`Host`, `Method`, `Path`, `Calls`, `LastSeen`), with the caller in `AppRoleName` or the classic `cloud_RoleName`. | The calling service, `AppRoleName`, else `cloud_RoleName` (`service`). | A column of the result. |
@@ -622,6 +624,7 @@ segment.
 | `kong` | Kong | | The file-log plugin's log (one JSON object per line) or an http-log batch (a JSON array). | The consumer: `consumer.username`, else `custom_id`, else `id` (`client`). | A dotted path, such as `consumer.custom_id` or `request.headers.x-client-id`. |
 | `nginx` | NGINX | | An access log written in the JSON log format the printed configuration adds (one JSON object per line). | The `caller` member, which that format fills from the `X-Client-Id` request header (`client`). | A member of the log line. |
 | `otel` | OpenTelemetry | `opentelemetry`, `otlp` | The OpenTelemetry Collector file exporter's OTLP JSON (one object per line), with the printed Collector configuration, which keeps the HTTP client spans. Its `filter` processor's `trace_conditions` needs the Collector's contrib distribution, 0.146.0 or later. | The calling service, the resource attribute `service.name` (`service`). | A resource attribute. |
+| `traefik` | Traefik | | An access log written as JSON with the `X-Client-Id` header kept, as the printed static configuration sets it (one JSON object per line; Traefik's members `RequestMethod`, `RequestHost`, `RequestPath`, `StartUTC`, `ClientHost`, `ClientUsername`, and `request_X-Client-Id` for the kept header). | The `X-Client-Id` request header, `request_X-Client-Id` (`client`). The basic auth user (or the forward auth user, when the middleware's `headerField` is set), `ClientUsername`, is read only with `--caller-field ClientUsername`, since it may name a person. The client address, `ClientHost`, is never the caller and never sent: with `--caller-map` a CIDR row that holds it names the request, also when the header names it, unless an exact row names the header's value. | A member of the log line, such as `ClientUsername`. |
 
 "The printed query" is what `graphwake usage query --source <preset>` prints: the query, the API call or the
 configuration that produces the input (for `generic`, the header line and one example line). It needs no key and
@@ -629,7 +632,7 @@ makes no network call. Source names ignore letter case.
 
 - `apim`, `appinsights`, `datadog` and `generic` read request counts from the input: `Calls` in `apim` and
   `appinsights`, the `c0` count in `datadog`, `count` in `generic` (empty: one request). In `alb`, `apigateway`,
-  `envoy`, `kong`, `nginx` and `otel` every line or span is one request.
+  `envoy`, `kong`, `nginx`, `otel` and `traefik` every line or span is one request.
 - `datadog`: the answers carry no dates, so every request gets the day the step runs (UTC).
 - `kong` reads only `consumer`, `request.method`, `request.uri`, `request.headers.host` (or the host in
   `request.url`), `started_at` and the `--caller-field` path of an entry; every other member is passed over
@@ -649,9 +652,17 @@ makes no network call. Source names ignore letter case.
   keeps the client side out of the log in the first place. With `--mesh istio` and no `--caller-field`, a line
   without a `downstream_peer_uri_san` member (Istio's own default JSON log, if it is on as well) is skipped and
   counted, so a call is not counted twice; do not set `omitEmptyValues` on the provider.
+- `traefik` reads `RequestMethod`, `RequestHost` (written without the port; compared in lower case), `RequestPath`,
+  `StartUTC`, `ClientHost` (only for the caller map) and the caller member; `RequestCount` is Traefik's running
+  request number, not a count. Traefik writes `-` for a value it does not have and leaves the header member out
+  when a request has no `X-Client-Id` header; `-`, an empty value and a missing member are no value. A line in another format (the
+  default `common` format, Traefik's own log) is skipped and counted, so write the access log to its own file.
 - In `generic`, `service` is the Graphwake service name and `path` is a concrete path or a template such as
   `/orders/{id}`.
 - In every preset, the query string of the request path is dropped before the path is matched.
+- Every preset reads a gzip-compressed input: an input that starts with the gzip magic bytes is read
+  decompressed (several `.gz` files joined with `cat` are one input). A compressed stream that is cut short or
+  damaged keeps what was read before the damage, and the rest counts as one line that could not be read.
 - A line or element a preset cannot read is skipped and counted; its content is never printed. In an input read
   line by line (anything but a JSON array or a Datadog or Application Insights answer), a line longer than 16 MB
   counts as one: it is read past without being kept.
@@ -668,8 +679,8 @@ A flag wins over the variable. The two switches take `true`, `1`, `yes` or `on` 
 | `--url` | `GRAPHWAKE_URL` | Graphwake API URL, the same variable `upload` reads. Default `https://api.graphwake.com`. |
 | `--service` | `GRAPHWAKE_USAGE_SERVICE` | The Graphwake service a request belongs to when no mapping, no server URL host and no `service` column decides it. It must name a service in the endpoint list. Default: none. |
 | `--caller-field` | `GRAPHWAKE_USAGE_CALLER_FIELD` | The field that names the caller (see the last column of [Supported sources](#supported-sources)). Default: the preset's. |
-| `--caller-map` | `GRAPHWAKE_CALLER_MAP` | A CSV file of `match,name` rows (an optional `match,name` header line first) that names callers the input knows only by an address or a key. `match` is an exact value, an address or a CIDR prefix such as `10.2.0.0/16`; `name` is the caller name sent instead. An exact row wins, then the longest prefix (for `alb` the prefix holding the client address comes first, then an exact row on the user agent's product, compared with its letter case as the log writes it; this is the only way to name a browser or a generic HTTP library product such as `okhttp`); a mapped name still goes through the withholding rules, and an address no row matches is withheld as before. The file and its match values are never sent. A row that cannot be used stops the run before the input is read; the warning names the row number only. With `--dry-run` two more lines say how many requests the map named and how many were left unnamed. Default: none. |
-| `--mesh` | `GRAPHWAKE_MESH` | Only with `--source envoy`: `istio` reads Istio sidecar logs (see [Supported sources](#supported-sources)); `graphwake usage query --source envoy --mesh istio` prints the Istio configuration. With another source, or another value, the step warns and sends nothing. Default: none, plain Envoy. |
+| `--caller-map` | `GRAPHWAKE_CALLER_MAP` | A CSV file of `match,name` rows (an optional `match,name` header line first) that names callers the input knows only by an address or a key. `match` is an exact value, an address or a CIDR prefix such as `10.2.0.0/16`; `name` is the caller name sent instead. An exact row compares the whole value, letter case included. An exact row wins (tried on the preset's key first: the `apigateway` API key id or client id; then on the caller value), then the longest prefix that holds the client address (`alb`, `traefik`) or the caller value when that is an address. For `alb` the prefix holding the client address comes first, then an exact row on the user agent's product as the log writes it: this is the only way to name a browser or a generic HTTP library product, with rows such as `okhttp,payments-android` or `Mozilla,customer-portal`. A mapped name still goes through the withholding rules, and an address no row matches is withheld as before. The file, its match values and the raw values it maps (addresses, key ids, user agents) are never sent. A row that cannot be used (not two columns, an empty match or name, an invalid CIDR, a match an earlier row has) stops the run before the input is read: nothing is sent, the warning names the row number only, and the exit code is 0. With `--dry-run` two more lines say how many requests the map named and how many were left unnamed. Default: none. |
+| `--mesh` | `GRAPHWAKE_MESH` | Only with `--source envoy`: `istio` reads Istio sidecar logs (see [Supported sources](#supported-sources)); `graphwake usage query --source envoy --mesh istio` prints the Istio configuration. The sidecars need the printed log provider (Istio's default JSON log has no caller), and `omitEmptyValues` must not be set on it. With another source, or another value, the step warns and sends nothing. Default: none, plain Envoy. |
 | `--no-counts` | `GRAPHWAKE_USAGE_NO_COUNTS=true` | Send no per-row request counts: the rows have no `count` and `countsIncluded` is `false`. The three totals (`unmatchedRequests`, `withheldRequests`, `anonymousRequests`) are still sent. Default: off, counts are sent. |
 | `--dry-run` | `GRAPHWAKE_USAGE_DRY_RUN=true` | Fetch the endpoint list, build the summary and print it with what is not sent (see [What the usage step sends](#what-the-usage-step-sends)), and say so when the summary has no rows and would not be sent. It sends no summary; it only fetches the endpoint list with the usage key. Default: off. |
 
@@ -717,9 +728,16 @@ sent from any other field: not a request's path or query string, host, API name,
 or client IP address. Those only find the endpoint, on this machine, or are not read at all; `--dry-run` also
 prints the host and a masked path prefix of the requests that matched no endpoint (see below).
 
+Never sent either, whatever the preset: the `--caller-map` file and its rows; an IP address (the `alb` client
+address, the `traefik` `ClientHost`), which only finds a name in the map; an API key id or JWT client id
+(`apigateway`), which likewise only finds a name in the map; a raw user agent (`alb` sends the first product's name
+without its version, and nothing for a browser or a generic library); and the SPIFFE trust domain of an Istio
+caller (only `<namespace>/<service account>` is sent).
+
 Headers are the common case of that rule: no header value is sent except the one you choose as the caller name. The
 NGINX format that `graphwake usage query --source nginx` prints fills `caller` from the `X-Client-Id` header
-(`$http_x_client_id`), and Kong's `--caller-field` can name a header such as `request.headers.x-client-id`.
+(`$http_x_client_id`), the Envoy format and the Traefik configuration it prints do the same with that header, and
+Kong's `--caller-field` can name a header such as `request.headers.x-client-id`.
 
 The caller name is whatever that field holds, so point the caller field at a field that names the application (a
 subscription, a consumer, a service). The agent does this with the value, in this order:
@@ -840,14 +858,15 @@ configuration). The usage key is never printed. Warnings use the CI's warning fo
 | `... 5 requests matched no endpoint.` | Added to the sent line: counted, not sent by name. |
 | `... 7 requests had no caller name.` | Added to the sent line. |
 | `... 3 requests were withheld because the caller name looked personal.` | Added to the sent line. |
-| `... 1 line could not be read.` | Added to the sent line: lines or elements the preset skipped. |
+| `... 1 line could not be read.` | Added to the sent line: lines or elements the preset skipped. In a gzip-compressed input it can also be a compressed stream cut short or damaged (counted as one). |
 | `... 1 outbound sidecar line was left out (only the inbound log counts).` | Added to the sent line with `--mesh istio`: client-side sidecar lines, not counted (`2 outbound sidecar lines were ...` for more). Also printed on its own line after a `--dry-run` summary. |
 | `... 4 rows were not accepted.` | Added to the sent line: rows Graphwake did not take. |
 | `... The export was incomplete (the tool reported a timeout or a warning).` | Added to the sent line, last. What the export held was sent. |
-| `1 line could not be read.` | Printed after a `--dry-run` summary when the preset skipped lines or elements (`2 lines could not be read.` for more); nothing when it skipped none. |
+| `1 line could not be read.` | Printed after a `--dry-run` summary when the preset skipped lines or elements (`2 lines could not be read.` for more; a cut or damaged compressed stream counts as one); nothing when it skipped none. |
+| `Mapped by caller map: 12` and `Left unnamed: 3` | Printed after a `--dry-run` summary with `--caller-map`: the requests a map row named, and the requests withheld or without a caller name. |
 | `Note: the export was incomplete (the tool reported a timeout or a warning).` | Printed after a `--dry-run` summary when the export was incomplete. |
 | `Note: this summary has no rows, so it would not be sent.` | The last line of a `--dry-run` whose summary has no rows: the same run without `--dry-run` sends nothing and warns why. |
-| warning `usage not sent: no source given (one of: alb, apigateway, apim, appinsights, datadog, envoy, generic, kong, nginx, otel)` | No `--source`. An unknown name gives `unknown source "<name>" (one of: ...)`; the name is repeated only when it is up to 20 lower-case letters, digits and hyphens, else the line is `unknown source (one of: ...)`. |
+| warning `usage not sent: no source given (one of: alb, apigateway, apim, appinsights, datadog, envoy, generic, kong, nginx, otel, traefik)` | No `--source`. An unknown name gives `unknown source "<name>" (one of: ...)`; the name is repeated only when it is up to 20 lower-case letters, digits and hyphens, else the line is `unknown source (one of: ...)`. |
 | warning `usage not sent: invalid arguments: ...` | An unknown flag, a flag without its value or an invalid value (such as `--no-counts=maybe`). `graphwake usage query` prints the same line. |
 | warning `usage not sent: unexpected argument (flags take the form --name value)` | A word that is not a flag. |
 | warning `usage not sent: no usage key (set GRAPHWAKE_USAGE_KEY)` | No key. |
@@ -855,6 +874,8 @@ configuration). The usage key is never printed. Warnings use the CI's warning fo
 | warning `usage not sent: the input file could not be opened` | `--input` names a file that cannot be read. |
 | warning `usage not sent: the input file is empty` | The file holds nothing but white space. |
 | warning `usage not sent: no input (give --input or pipe a file)` | No `--input` and nothing piped in. |
+| warning `usage not sent: caller map row 3: the CIDR is not valid` | A `--caller-map` row cannot be used; the run stops before the input is read. The reason is one of: `a row needs two columns, match and name`, `the match is empty`, `the name is empty`, `the CIDR is not valid`, `an earlier row has the same match`, `the header line must be the first row`, `the row is too long`. The row's content is never printed. |
+| warning `usage not sent: the caller map file could not be opened` | `--caller-map` names a file that cannot be read (`the caller map could not be read` for a read error). |
 | warning `usage not sent: the input could not be read` | Not one line the preset can read (for `generic` CSV also: no header line with the required columns), or a read error. |
 | warning `usage not sent: the input held no requests` | The input was read but held no request. |
 | warning `usage not sent: the input held only outbound sidecar lines; collect the inbound (server) sidecar log (see graphwake usage query --source envoy --mesh istio)` | `--mesh istio` and every line that could be read was a client-side sidecar line. |

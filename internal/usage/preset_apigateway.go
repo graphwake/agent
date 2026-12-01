@@ -23,7 +23,8 @@ const apigatewayQuery = `# Amazon API Gateway: turn on access logging to CloudWa
 # - API key (REST API only): "apiKeyId" is a random-looking id. Name it with --caller-map
 #   (a row "<key id>,<client name>"); without a row it names no caller and is never sent.
 # - Cognito or JWT authorizer: "clientId" (the client_id claim); name it with --caller-map
-#   in the same way.
+#   in the same way. The client_id claim is in access tokens; an ID token carries the client
+#   id in its "aud" claim instead.
 # A key id or client id the map holds wins over "caller". Leave out what your API does not use.
 # Export the last 7 days, one log line per line:
 #   aws logs filter-log-events --log-group-name <log group> \

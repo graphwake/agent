@@ -23,8 +23,8 @@ const albQuery = `# AWS Application Load Balancer: turn on access logs, which th
 # 2. else the first product of the user agent, without its version ("checkout-service/2.4.1
 #    (linux)" gives checkout-service), which an exact row of the map may rename;
 # 3. a browser (Mozilla) or a generic HTTP library (curl, okhttp, python-requests, Java,
-#    aws-sdk-*, ...) names no caller, unless an exact row of the caller map names it (the
-#    product as the log writes it, such as okhttp,payments-android): it is unnamed.
+#    aws-sdk-*, ...) is unnamed: only an exact row of the caller map with the product as
+#    the log writes it, such as okhttp,payments-android, gives it a name.
 # Let every service send its own user agent, <service-name>/<version>.
 # The client address and the user agent are never sent.
 `

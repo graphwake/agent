@@ -29,7 +29,7 @@ safety net, not a guarantee, so choose a caller field that holds a client or app
 that names callers the input only knows by an address or a key; the file is never sent.
 --mesh istio (only with --source envoy) reads Istio sidecar logs: the caller is the calling workload's
 <namespace>/<service account>, and outbound sidecar lines are left out.
-Presets: alb, apigateway, apim, appinsights, datadog, envoy, generic, kong, nginx, otel. "graphwake usage query" prints the query or configuration that produces the input.
+Presets: alb, apigateway, apim, appinsights, datadog, envoy, generic, kong, nginx, otel, traefik. "graphwake usage query" prints the query or configuration that produces the input.
 --dry-run prints the summary that would be sent and what is not sent; it sends no summary, it only fetches the
 endpoint list with the usage key. In CI always pass --input.
 The usage key is read from GRAPHWAKE_USAGE_KEY (--key is accepted but not recommended).
