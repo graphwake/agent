@@ -173,13 +173,18 @@ func TestIstio_EmptySANIsUnnamed(t *testing.T) {
 		}
 	}
 	// A line without the member is not a line of the Graphwake provider (Istio's own default JSON log, written next
-	// to it): it is skipped and counted, never a request. With --caller-field the member is not needed.
+	// to it): it is skipped and counted, never a request, whatever --caller-field names.
 	noMember := strings.Replace(line(`null`), `,"downstream_peer_uri_san":null`, "", 1)
 	if _, ok := envoyOne(t, noMember, istio); ok {
 		t.Errorf("no SAN member: line read")
 	}
-	if r, ok := envoyOne(t, noMember, ParseOptions{Mesh: "istio", CallerField: "path"}); !ok || r.Caller == "" {
-		t.Errorf("no SAN member with --caller-field: %+v, %v", r, ok)
+	if r, ok := envoyOne(t, noMember, ParseOptions{Mesh: "istio", CallerField: "path"}); ok {
+		t.Errorf("no SAN member with --caller-field: line read: %+v", r)
+	}
+	// Plain Envoy (no --mesh) never needs the member, with or without --caller-field.
+	plain := `{"time":"2026-12-01T09:01:13.941Z","method":"GET","host":"h","path":"/orders/9","client":"billing-batch"}`
+	if r, ok := envoyOne(t, plain, ParseOptions{CallerField: "client"}); !ok || r.Caller != "billing-batch" {
+		t.Errorf("plain with --caller-field: %+v, %v", r, ok)
 	}
 }
 
@@ -214,7 +219,7 @@ func TestIstio_TrustDomainNeverSent(t *testing.T) {
 	}
 	// --caller-field in Istio mode: a SPIFFE id in the named member is reduced in the same way; another value is
 	// kept as it is (the guard still applies later).
-	line := `{"start_time":"2026-12-01T09:01:13.941Z","method":"GET","authority":"orders.shop.svc.cluster.local","path":"/orders/9","upstream_cluster":"inbound|8080||","peer":"spiffe://acme-prod.example/ns/shop/sa/checkout","client":"billing-batch"}`
+	line := `{"start_time":"2026-12-01T09:01:13.941Z","method":"GET","authority":"orders.shop.svc.cluster.local","path":"/orders/9","upstream_cluster":"inbound|8080||","downstream_peer_uri_san":null,"peer":"spiffe://acme-prod.example/ns/shop/sa/checkout","client":"billing-batch"}`
 	if r, ok := envoyOne(t, line, ParseOptions{Mesh: "istio", CallerField: "peer"}); !ok || r.Caller != "shop/checkout" {
 		t.Errorf("caller field peer: %+v, %v", r, ok)
 	}

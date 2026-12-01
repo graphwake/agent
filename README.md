@@ -641,6 +641,9 @@ makes no network call. Source names ignore letter case.
 - `apigateway` takes the logged route as the template (`/orders/{id}`, or the path of `GET /orders/{id}`); a
   `$default` route or a route with a greedy `{proxy+}` segment has no template and counts as matching no endpoint.
   The stage is not in the logged route: when the spec's server URL carries it, add a source mapping on the host.
+  Use `principalId` as the caller only when the authorizer returns the client application; when it is an end
+  user's id (a Cognito `sub`, for example), leave `caller` out of the format and map the API key id or the client id with
+  `--caller-map` instead.
 - `alb` reads the type, the time, `client:port`, the request line and the user agent, the first 14 fields of an
   entry; the fields after them, which AWS adds to over time, are passed over. An entry whose request field is not
   an HTTP request line is skipped and counted.
@@ -649,9 +652,11 @@ makes no network call. Source names ignore letter case.
   (server) side counts, so a call logged by both sidecars counts once: a line whose `upstream_cluster` is outbound
   (`outbound|...`, `PassthroughCluster`, `BlackHoleCluster`) is left out and counted on its own line. Istio's cluster
   names are generated and may change between Istio releases; the printed `Telemetry` resource (`mode: SERVER`)
-  keeps the client side out of the log in the first place. With `--mesh istio` and no `--caller-field`, a line
-  without a `downstream_peer_uri_san` member (Istio's own default JSON log, if it is on as well) is skipped and
-  counted, so a call is not counted twice; do not set `omitEmptyValues` on the provider.
+  keeps the client side out of the log in the first place. With `--mesh istio`, whatever `--caller-field` names, a
+  line without a `downstream_peer_uri_san` member (Istio's own default JSON log, if it is on as well) is skipped and
+  counted, so a call is not counted twice; do not set `omitEmptyValues` on the provider. Without `--mesh istio` a
+  SPIFFE id in the caller member (a URI SAN, such as `%DOWNSTREAM_PEER_URI_SAN%`) is not reduced: it contains `://`,
+  so the whole name is withheld. Read URI SAN callers with `--mesh istio`.
 - `traefik` reads `RequestMethod`, `RequestHost` (written without the port; compared in lower case), `RequestPath`,
   `StartUTC`, `ClientHost` (only for the caller map, and only when the request has no caller) and the caller member; `RequestCount` is Traefik's running
   request number, not a count. Traefik writes `-` for a value it does not have and leaves the header member out
@@ -745,7 +750,9 @@ subscription, a consumer, a service). The agent does this with the value, in thi
 1. White space at both ends is removed. An empty value is no caller name.
 2. A certificate subject is reduced to its common name; only the common name is sent, and it goes through the
    next steps like any other name. From `CN=checkout,OU=Payments,O=Acme` the caller name is `checkout`. This is
-   for mutual TLS (NGINX's `$ssl_client_s_dn`). A value is read as a subject only when all of it is one: parts of
+   for mutual TLS (NGINX's `$ssl_client_s_dn`, Envoy's `%DOWNSTREAM_PEER_SUBJECT%`). A `--caller-map` row is
+   compared with the whole subject as the log writes it (`CN=checkout,OU=Payments,O=Acme`), not with the common
+   name. A value is read as a subject only when all of it is one: parts of
    the form `TYPE=value`, separated by `,` or `+`, or each led by `/` in the older form (`/O=Acme/CN=checkout`),
    every type one of `CN`, `O`, `OU`, `C`, `L`, `ST`, `STREET` or `SERIALNUMBER` (in any letter case; spaces
    around a type or a value are ignored), with exactly one `CN` that is not empty. Any other value stays as it is.
@@ -863,7 +870,7 @@ configuration). The usage key is never printed. Warnings use the CI's warning fo
 | `... 4 rows were not accepted.` | Added to the sent line: rows Graphwake did not take. |
 | `... The export was incomplete (the tool reported a timeout or a warning).` | Added to the sent line, last. What the export held was sent. |
 | `1 line could not be read.` | Printed after a `--dry-run` summary when the preset skipped lines or elements (`2 lines could not be read.` for more; a cut or damaged compressed stream counts as one); nothing when it skipped none. |
-| `Mapped by caller map: 12` and `Left unnamed: 3` | Printed after a `--dry-run` summary with `--caller-map`: the requests a map row named, and the requests withheld or without a caller name. |
+| `Mapped by caller map: 12` and `Left unnamed: 3` | Printed after a `--dry-run` summary with `--caller-map`: the requests a map row named (whether or not they then matched an endpoint, and even when the mapped name was withheld), and the requests withheld or without a caller name. |
 | `Note: the export was incomplete (the tool reported a timeout or a warning).` | Printed after a `--dry-run` summary when the export was incomplete. |
 | `Note: this summary has no rows, so it would not be sent.` | The last line of a `--dry-run` whose summary has no rows: the same run without `--dry-run` sends nothing and warns why. |
 | warning `usage not sent: no source given (one of: alb, apigateway, apim, appinsights, datadog, envoy, generic, kong, nginx, otel, traefik)` | No `--source`. An unknown name gives `unknown source "<name>" (one of: ...)`; the name is repeated only when it is up to 20 lower-case letters, digits and hyphens, else the line is `unknown source (one of: ...)`. |

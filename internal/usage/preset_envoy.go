@@ -128,8 +128,8 @@ func parseEnvoy(r io.Reader, opts ParseOptions, emit func(Record)) (ParseResult,
 }
 
 // envoyRecord reads one line. Envoy writes null (v1.39) or "-" (its documented mark) for an operator without a
-// value; both are no value. The query string of the path is dropped (tableRecord). With istio and the default
-// caller member, a line without that member is not read (see below). With istio, a line whose upstream cluster is
+// value; both are no value. The query string of the path is dropped (tableRecord). With istio, a line without the
+// downstream_peer_uri_san member is not read, whatever --caller-field names (see below). With istio, a line whose upstream cluster is
 // outbound is reported (outbound) and not read further, and the caller is the SPIFFE id reduced to
 // <namespace>/<service account>: the default member names no caller unless it holds such an id, and a
 // --caller-field member holding a SPIFFE id is reduced in the same way. The raw URI is never the caller.
@@ -155,8 +155,8 @@ func envoyRecord(line []byte, fields envoyFields, istio, defaultCaller bool) (re
 		return Record{}, false, false
 	}
 	// Istio's own default JSON log (written next to the Graphwake provider's) has no peer member: such a line is
-	// not one of ours, and reading it would count the call a second time, without a caller.
-	if istio && defaultCaller && !o.has(fields.caller) {
+	// not one of ours, and reading it would count the call a second time. This holds with --caller-field too.
+	if istio && !o.has(envoyIstio.caller) {
 		return Record{}, false, false
 	}
 	if istio {
