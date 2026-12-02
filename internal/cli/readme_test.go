@@ -508,14 +508,14 @@ func fencedBlock(t *testing.T, text, marker, lang string) string {
 }
 
 // The README's dry-run example is the agent's output, byte for byte: its input, run against the endpoint list the
-// README describes at version 0.4.0, prints exactly the README's text block.
+// README describes at version 0.5.0, prints exactly the README's text block.
 func TestReadme_dry_run_example_is_the_output(t *testing.T) {
 	section := readmeSection(t, readFileT(t, readmePath), "### What the usage step sends")
 	input := fencedBlock(t, section, "**Example.**", "csv")
-	want := fencedBlock(t, section, "`graphwake usage --source generic --input usage.csv --dry-run` (agent 0.4.0) prints:", "text")
+	want := fencedBlock(t, section, "`graphwake usage --source generic --input usage.csv --dry-run` (agent 0.5.0) prints:", "text")
 	b := newBackend(t)
 	b.templates = readmeExampleTemplates
-	got := b.usageRun(t, run{version: "0.4.0",
+	got := b.usageRun(t, run{version: "0.5.0",
 		args: []string{"--source", "generic", "--input", writeInput(t, input), "--dry-run"}}, true)
 	if got != want {
 		t.Fatalf("the README's dry-run example is not the output.\nREADME:\n%s\noutput:\n%s", want, got)
